@@ -1,7 +1,6 @@
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Label,
-    Orientation, ScrolledWindow, Grid, Align, DrawingArea, gdk_pixbuf::Pixbuf,
+    Align, Box as GtkBox, DrawingArea, Grid, Label, Orientation, ScrolledWindow, gdk_pixbuf::Pixbuf,
 };
 use std::fs;
 use std::io::Read;
@@ -17,7 +16,7 @@ fn format_bytes(bytes: u64) -> String {
         size /= 1024.0;
         unit_idx += 1;
     }
-    return format!("{:.1} {}", size, UNITS[unit_idx])
+    return format!("{:.1} {}", size, UNITS[unit_idx]);
 }
 
 pub fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -25,8 +24,20 @@ pub fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r
     cr.new_sub_path();
     cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
     cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-    cr.arc(x + r, y + h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-    cr.arc(x + r, y + r, r, std::f64::consts::PI, std::f64::consts::PI * 1.5);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        std::f64::consts::PI * 1.5,
+    );
     cr.close_path();
 }
 
@@ -78,10 +89,29 @@ struct PartitionInfo {
 
 fn read_partitions() -> Vec<PartitionInfo> {
     const EXCLUDED_FS: &[&str] = &[
-        "tmpfs", "devtmpfs", "squashfs", "overlay", "proc", "sysfs",
-        "cgroup", "cgroup2", "debugfs", "tracefs", "mqueue", "hugetlbfs",
-        "devpts", "securityfs", "pstore", "bpf", "autofs", "binfmt_misc",
-        "configfs", "efivarfs", "rpc_pipefs", "fuse.gvfsd-fuse", "fusectl",
+        "tmpfs",
+        "devtmpfs",
+        "squashfs",
+        "overlay",
+        "proc",
+        "sysfs",
+        "cgroup",
+        "cgroup2",
+        "debugfs",
+        "tracefs",
+        "mqueue",
+        "hugetlbfs",
+        "devpts",
+        "securityfs",
+        "pstore",
+        "bpf",
+        "autofs",
+        "binfmt_misc",
+        "configfs",
+        "efivarfs",
+        "rpc_pipefs",
+        "fuse.gvfsd-fuse",
+        "fusectl",
     ];
 
     let mut partitions = Vec::new();
@@ -115,7 +145,14 @@ fn read_partitions() -> Vec<PartitionInfo> {
     partitions
 }
 
-const MODULES: [&str; 6] = ["capsule", "cos-ssd", "altdock", "altDot", "calibrate", "cynagectl"];
+const MODULES: [&str; 6] = [
+    "capsule",
+    "cos-ssd",
+    "altdock",
+    "altDot",
+    "calibrate",
+    "cynagectl",
+];
 
 const MODULE_ICON_DIR: &str = "/var/lib/cynager/icons/";
 
@@ -130,11 +167,10 @@ fn module_version(name: &str) -> String {
         return String::new();
     };
 
-    // don't let a program that ignores -V hang the settings window
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break, // calibrate -V exits non-zero, so the status is ignored
+            Ok(Some(_)) => break,
             Ok(None) if start.elapsed() < Duration::from_millis(1500) => {
                 thread::sleep(Duration::from_millis(10));
             }
@@ -151,13 +187,19 @@ fn module_version(name: &str) -> String {
         let _ = so.read_to_string(&mut out);
     }
 
-    // expected: "calibrate 1.2.10"
-    let line = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = out
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     let mut parts = line.split_whitespace();
     match (parts.next(), parts.next()) {
         (Some(n), Some(v))
             if n.eq_ignore_ascii_case(name)
-                && v.trim_start_matches('v').chars().next().map_or(false, |c| c.is_ascii_digit()) =>
+                && v.trim_start_matches('v')
+                    .chars()
+                    .next()
+                    .map_or(false, |c| c.is_ascii_digit()) =>
         {
             v.to_string()
         }
@@ -223,7 +265,11 @@ fn read_memory_info() -> String {
         let mut total_kb: u64 = 0;
         for line in contents.lines() {
             if line.starts_with("MemTotal:") {
-                total_kb = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                total_kb = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
             }
         }
         if total_kb > 0 {
@@ -234,14 +280,12 @@ fn read_memory_info() -> String {
 }
 
 fn read_gpu_info() -> String {
-    let output = Command::new("lspci")
-        .arg("-vnn")
-        .output();
+    let output = Command::new("lspci").arg("-vnn").output();
 
     match output {
         Ok(out) => {
             let stdout_str = String::from_utf8_lossy(&out.stdout);
-            
+
             let mut gpu_found = false;
             let mut gpu_deet = "";
             for line in stdout_str.lines() {
@@ -249,17 +293,19 @@ fn read_gpu_info() -> String {
                     if let (Some(start), Some(end)) = (line.find('['), line.find(']')) {
                         if start < end {
                             let mut model = line[start + 1..end].trim();
-                            
+
                             if model.contains('/') && !model.contains("Radeon") {
                                 let remaining_line = &line[end + 1..];
-                                if let (Some(s2), Some(e2)) = (remaining_line.find('['), remaining_line.find(']')) {
+                                if let (Some(s2), Some(e2)) =
+                                    (remaining_line.find('['), remaining_line.find(']'))
+                                {
                                     model = remaining_line[s2 + 1..e2].trim();
                                 }
                             }
 
                             gpu_deet = model;
                             gpu_found = true;
-                            break; 
+                            break;
                         }
                     }
                 }
@@ -276,7 +322,6 @@ fn read_gpu_info() -> String {
             return format!("ERROR");
         }
     }
-
 }
 
 fn read_shell() -> String {
@@ -288,7 +333,6 @@ fn build_storage_card() -> GtkBox {
     card.add_css_class("shortcut-card");
     card.add_css_class("detail-card");
     card.set_hexpand(true);
-
 
     let storageicon = gtk4::Image::from_file("/var/lib/cynager/icons/disk.svg");
     storageicon.set_pixel_size(54);
@@ -311,7 +355,11 @@ fn build_storage_card() -> GtkBox {
         card.append(&empty);
     } else {
         for p in partitions {
-            let fraction = if p.total > 0 { p.used as f64 / p.total as f64 } else { 0.0 };
+            let fraction = if p.total > 0 {
+                p.used as f64 / p.total as f64
+            } else {
+                0.0
+            };
 
             let row = GtkBox::new(Orientation::Vertical, 4);
             row.set_margin_top(4);
@@ -393,6 +441,32 @@ fn build_versions_card() -> GtkBox {
             .margin_bottom(20)
             .build();
 
+        {
+            let hadj = box_scr.hadjustment();
+            let start = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+
+            let drag = gtk4::GestureDrag::new();
+            drag.set_button(gtk4::gdk::BUTTON_PRIMARY);
+
+            {
+                let hadj = hadj.clone();
+                let start = start.clone();
+                drag.connect_drag_begin(move |_, _, _| {
+                    start.set(hadj.value());
+                });
+            }
+            {
+                let hadj = hadj.clone();
+                let start = start.clone();
+                drag.connect_drag_update(move |_, offset_x, _| {
+                    let max = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+                    hadj.set_value((start.get() - offset_x).clamp(hadj.lower(), max));
+                });
+            }
+
+            box_scr.add_controller(drag);
+        }
+
         for (module, version) in versions {
             {
                 let name_lbl = Label::new(Some(&module));
@@ -421,14 +495,14 @@ fn build_versions_card() -> GtkBox {
                         .label(&module)
                         .css_classes(["moduleTitle"])
                         .halign(Align::Start)
-                        .build()
+                        .build(),
                 );
                 sidebox.append(
                     &Label::builder()
                         .label(&version)
                         .halign(Align::Start)
                         .css_classes(["moduleSub"])
-                        .build()
+                        .build(),
                 );
 
                 cardsmodu.append(&icon);
@@ -473,10 +547,7 @@ fn build_device_card(username: &str) -> GtkBox {
         ("Shell", read_shell()),
     ];
 
-    let grid = Grid::builder()
-        .row_spacing(8)
-        .column_spacing(24)
-        .build();
+    let grid = Grid::builder().row_spacing(8).column_spacing(24).build();
 
     for (i, (label_text, value)) in rows.iter().enumerate() {
         let key_lbl = Label::new(Some(label_text));
@@ -509,19 +580,18 @@ fn build_round_user_icon(pixbuf: Pixbuf, size: i32) -> DrawingArea {
         let h = h as f64;
         let cx = w / 2.0;
         let cy = h / 2.0;
-        let r  = w / 2.0;
+        let r = w / 2.0;
 
         cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
         cr.clip();
 
-        let pb = pixbuf.scale_simple(w as i32, h as i32, gtk4::gdk_pixbuf::InterpType::Bilinear).unwrap();
+        let pb = pixbuf
+            .scale_simple(w as i32, h as i32, gtk4::gdk_pixbuf::InterpType::Bilinear)
+            .unwrap();
         cr.set_source_pixbuf(&pb, 0.0, 0.0);
         cr.paint().unwrap();
 
-        let shine = gtk4::cairo::LinearGradient::new(
-            cx * 0.35, cy * 0.10,
-            cx * 0.80, cy * 0.75,
-        );
+        let shine = gtk4::cairo::LinearGradient::new(cx * 0.35, cy * 0.10, cx * 0.80, cy * 0.75);
         shine.add_color_stop_rgba(0.00, 1.0, 1.0, 1.0, 0.55);
         shine.add_color_stop_rgba(0.40, 1.0, 1.0, 1.0, 0.18);
         shine.add_color_stop_rgba(1.00, 1.0, 1.0, 1.0, 0.00);
@@ -541,7 +611,13 @@ fn build_round_user_icon(pixbuf: Pixbuf, size: i32) -> DrawingArea {
         rim.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.45);
         rim.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.00);
         cr.set_source(&rim).unwrap();
-        cr.arc(cx, cy, r - 0.5, std::f64::consts::PI * 1.15, std::f64::consts::PI * 1.85);
+        cr.arc(
+            cx,
+            cy,
+            r - 0.5,
+            std::f64::consts::PI * 1.15,
+            std::f64::consts::PI * 1.85,
+        );
         cr.set_line_width(1.5);
         cr.stroke().unwrap();
     });
@@ -552,7 +628,7 @@ fn build_round_user_icon(pixbuf: Pixbuf, size: i32) -> DrawingArea {
 pub fn build_home_page() -> ScrolledWindow {
     let content = GtkBox::new(Orientation::Vertical, 20);
 
-    let final_path = String::from("/usr/share/octobacillus/usericon.png"); 
+    let final_path = String::from("/usr/share/octobacillus/usericon.png");
     let pixbuf = Pixbuf::from_file(&final_path).unwrap();
     let usricon = build_round_user_icon(pixbuf.clone(), 40);
 
@@ -586,9 +662,9 @@ pub fn build_home_page() -> ScrolledWindow {
             .css_classes(["usrname"])
             .justify(gtk4::Justification::Right)
             .margin_start(10)
-            .build()
+            .build(),
     );
-    
+
     let cards_box = GtkBox::new(Orientation::Vertical, 15);
     cards_box.append(&build_storage_card());
     cards_box.append(&build_versions_card());

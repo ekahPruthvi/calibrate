@@ -1,20 +1,20 @@
 use gtk4::prelude::*;
 use gtk4::{
-    ApplicationWindow, Box as GtkBox, Label,
-    Orientation, ScrolledWindow, Stack, Frame, Align, DrawingArea, gdk_pixbuf::Pixbuf,
-    Button, Dialog, DropTarget, StackSwitcher, DropDown, gio, gdk, glib,
+    Align, ApplicationWindow, Box as GtkBox, Button, Dialog, DrawingArea, DropDown, DropTarget,
+    Frame, Label, Orientation, ScrolledWindow, Stack, StackSwitcher, gdk, gdk_pixbuf::Pixbuf, gio,
+    glib,
 };
 use std::fs;
-use std::{rc::Rc, path::PathBuf};
+use std::{path::PathBuf, rc::Rc};
 
+use infoprober::{Entry, Value, parse};
 use niri_ipc::{Request, Response, socket::Socket};
-use infoprober::{parse, Entry, Value};
 use xcursor::{CursorTheme, parser::parse_xcursor};
 
-use gtk4:: gdk_pixbuf::{InterpType};
+use gtk4::gdk_pixbuf::InterpType;
 use std::cell::RefCell;
 
-use crate::home::{rounded_rect, page_scroller};
+use crate::home::{page_scroller, rounded_rect};
 
 const CFGPATH: &str = "/var/lib/cynager/info.probe";
 const NIRI_CFGPATH: &str = "/var/lib/cynager/niri/config.kdl";
@@ -22,9 +22,11 @@ const NIRI_CFGPATH: &str = "/var/lib/cynager/niri/config.kdl";
 pub fn get_monitors() -> Vec<(String, String)> {
     let mut socket = Socket::connect().expect("[calibrate] cannot connect to niri socket");
 
-    let reply = socket.send(Request::Outputs).expect("[calibrate] request to niri error");
+    let reply = socket
+        .send(Request::Outputs)
+        .expect("[calibrate] request to niri error");
 
-    let mut out :Vec<(String, String)>= vec![];
+    let mut out: Vec<(String, String)> = vec![];
     match reply {
         Ok(Response::Outputs(outputs)) => {
             for (name, outt) in outputs {
@@ -41,7 +43,7 @@ pub fn get_monitors() -> Vec<(String, String)> {
         }
     }
 
-    return out
+    return out;
 }
 
 fn build_round_wallpaper(path: &str, radius: f64) -> DrawingArea {
@@ -96,7 +98,11 @@ fn build_round_wallpaper(path: &str, radius: f64) -> DrawingArea {
     area
 }
 
-fn refresh_wall_gallery(wallbox: &GtkBox, monwalls: &Stack, gallery_holder: &Rc<RefCell<ScrolledWindow>>) {
+fn refresh_wall_gallery(
+    wallbox: &GtkBox,
+    monwalls: &Stack,
+    gallery_holder: &Rc<RefCell<ScrolledWindow>>,
+) {
     let old_gallery = gallery_holder.borrow().clone();
     wallbox.remove(&old_gallery);
 
@@ -119,6 +125,32 @@ fn build_wall_gallery(
         .margin_top(10)
         .build();
 
+    {
+        let hadj = scroller.hadjustment();
+        let start = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+
+        let drag = gtk4::GestureDrag::new();
+        drag.set_button(gtk4::gdk::BUTTON_PRIMARY);
+
+        {
+            let hadj = hadj.clone();
+            let start = start.clone();
+            drag.connect_drag_begin(move |_, _, _| {
+                start.set(hadj.value());
+            });
+        }
+        {
+            let hadj = hadj.clone();
+            let start = start.clone();
+            drag.connect_drag_update(move |_, offset_x, _| {
+                let max = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+                hadj.set_value((start.get() - offset_x).clamp(hadj.lower(), max));
+            });
+        }
+
+        scroller.add_controller(drag);
+    }
+
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.set_margin_top(10);
     row.set_margin_bottom(10);
@@ -138,7 +170,9 @@ fn build_wall_gallery(
     paths.sort();
 
     for path in paths {
-        let Some(path_str) = path.to_str() else { continue };
+        let Some(path_str) = path.to_str() else {
+            continue;
+        };
 
         let thumb = build_round_wallpaper(path_str, 10.0);
         thumb.set_content_width(200);
@@ -161,32 +195,33 @@ fn build_wall_gallery(
             let monwalls = monwalls.clone();
             let path_owned = path_owned.clone();
             move |_| {
-            if let Some(visible_widget) = monwalls.visible_child() {
-                if let Some(monitor) = monwalls.visible_child_name() {
-                    switch_wall(monitor.as_str(), &path_owned);
-                } else {
-                    eprintln!("[calibrate] no monitor tab selected, not switching wallpaper");
-                }
-                if let Ok(visible_box) = visible_widget.downcast::<GtkBox>() {
-                    while let Some(child) = visible_box.first_child() {
-                        visible_box.remove(&child);
+                if let Some(visible_widget) = monwalls.visible_child() {
+                    if let Some(monitor) = monwalls.visible_child_name() {
+                        switch_wall(monitor.as_str(), &path_owned);
+                    } else {
+                        eprintln!("[calibrate] no monitor tab selected, not switching wallpaper");
                     }
-                    visible_box.set_css_classes(&["wallpaperPrev"]);
-                    visible_box.set_hexpand(false);
-                    visible_box.set_vexpand(false);
-                    visible_box.set_halign(Align::Start);
-                    visible_box.set_height_request(200);
-                    visible_box.set_width_request(300);
-                    visible_box.set_margin_bottom(20);
-                    visible_box.set_margin_end(10);
-                    visible_box.set_margin_start(10);
-                    visible_box.set_margin_top(10);
-                    let wallrnimg = build_round_wallpaper(&path_owned, 20.0);
-                    wallrnimg.set_tooltip_text(Some(&path_owned));
-                    visible_box.append(&wallrnimg);
+                    if let Ok(visible_box) = visible_widget.downcast::<GtkBox>() {
+                        while let Some(child) = visible_box.first_child() {
+                            visible_box.remove(&child);
+                        }
+                        visible_box.set_css_classes(&["wallpaperPrev"]);
+                        visible_box.set_hexpand(false);
+                        visible_box.set_vexpand(false);
+                        visible_box.set_halign(Align::Start);
+                        visible_box.set_height_request(200);
+                        visible_box.set_width_request(300);
+                        visible_box.set_margin_bottom(20);
+                        visible_box.set_margin_end(10);
+                        visible_box.set_margin_start(10);
+                        visible_box.set_margin_top(10);
+                        let wallrnimg = build_round_wallpaper(&path_owned, 20.0);
+                        wallrnimg.set_tooltip_text(Some(&path_owned));
+                        visible_box.append(&wallrnimg);
+                    }
                 }
             }
-        }});
+        });
 
         let popover = gtk4::Popover::new();
         popover.set_parent(&btn);
@@ -224,12 +259,7 @@ fn build_wall_gallery(
         {
             let popover = popover.clone();
             right_click.connect_pressed(move |_, _, x, y| {
-                popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                    x as i32,
-                    y as i32,
-                    1,
-                    1,
-                )));
+                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 popover.popup();
             });
         }
@@ -244,7 +274,10 @@ fn build_wall_gallery(
 
 fn switch_wall(monitor: &str, path: &str) {
     let home = std::env::var("HOME").unwrap_or_default();
-    let rel = path.strip_prefix(&home).map(|p| p.trim_start_matches('/')).unwrap_or(path);
+    let rel = path
+        .strip_prefix(&home)
+        .map(|p| p.trim_start_matches('/'))
+        .unwrap_or(path);
 
     let src = match fs::read_to_string(CFGPATH) {
         Ok(s) => s,
@@ -262,7 +295,10 @@ fn switch_wall(monitor: &str, path: &str) {
             walls.push(Entry::new(rel.to_string(), monitor.to_string()));
         }
         Some(Value::Str(_)) => return eprintln!("[calibrate] `walls` in cfg is not a map"),
-        None => set.push("walls", vec![Entry::new(rel.to_string(), monitor.to_string())]),
+        None => set.push(
+            "walls",
+            vec![Entry::new(rel.to_string(), monitor.to_string())],
+        ),
     }
 
     if let Err(e) = doc.validate() {
@@ -287,7 +323,9 @@ fn get_cursor_themes() -> Vec<String> {
     ];
 
     for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() && path.join("cursors").is_dir() {
@@ -336,7 +374,12 @@ fn get_current_cursor_size() -> u32 {
 
 fn set_cursor_size(size: u32) {
     if let Err(e) = std::process::Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()])
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "cursor-size",
+            &size.to_string(),
+        ])
         .spawn()
     {
         eprintln!("[calibrate] failed to set cursor size: {e}");
@@ -384,20 +427,20 @@ fn load_cursor_pixbuf(theme_name: &str, size: u32) -> Option<Pixbuf> {
     let icon_path = theme
         .load_icon("left_ptr")
         .or_else(|| theme.load_icon("default"))?;
- 
+
     let data = fs::read(&icon_path).ok()?;
     let images = parse_xcursor(&data)?;
- 
+
     let image = images
         .into_iter()
         .max_by_key(|img| (img.size as i64 - size as i64).abs())?;
- 
+
     let width = image.width as i32;
     let height = image.height as i32;
     if width <= 0 || height <= 0 {
         return None;
     }
- 
+
     let rowstride = width * 4;
     let bytes = glib::Bytes::from_owned(image.pixels_rgba);
     let pixbuf = Pixbuf::from_bytes(
@@ -409,7 +452,7 @@ fn load_cursor_pixbuf(theme_name: &str, size: u32) -> Option<Pixbuf> {
         height,
         rowstride,
     );
- 
+
     let target = size as i32;
     if width == target && height == target {
         Some(pixbuf)
@@ -455,7 +498,7 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
         .spacing(2)
         .css_classes([theme_class])
         .build();
- 
+
     let appwindow = GtkBox::builder()
         .orientation(Orientation::Horizontal)
         .spacing(0)
@@ -464,7 +507,7 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
         .height_request(300)
         .overflow(gtk4::Overflow::Hidden)
         .build();
- 
+
     let appside = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .spacing(4)
@@ -473,7 +516,7 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
         .valign(Align::Fill)
         .width_request(28)
         .build();
- 
+
     for _ in 0..4 {
         let item = GtkBox::builder()
             .css_classes(["ghost-sidebar-item", theme_class])
@@ -483,14 +526,14 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
             .build();
         appside.append(&item);
     }
- 
+
     let appmain = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .spacing(3)
         .hexpand(true)
         .css_classes(["ghost-main", theme_class])
         .build();
- 
+
     let apptitlebar = GtkBox::builder()
         .orientation(Orientation::Horizontal)
         .spacing(3)
@@ -500,7 +543,7 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
         .margin_start(4)
         .margin_top(3)
         .build();
- 
+
     for cls in ["ghost-btn-close", "ghost-btn-min", "ghost-btn-max"] {
         let btn = GtkBox::builder()
             .css_classes([cls, theme_class])
@@ -511,7 +554,7 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
         apptitlebar.append(&btn);
     }
     appmain.append(&apptitlebar);
- 
+
     for i in 0..5 {
         let line = GtkBox::builder()
             .css_classes(["ghost-content-line", theme_class])
@@ -522,24 +565,22 @@ fn build_ghost_for_theme(light: bool) -> GtkBox {
             .build();
         appmain.append(&line);
     }
-    
 
     appwindow.append(&appmain);
     appwindow.append(&appside);
     ghost.append(&appwindow);
- 
+
     ghost
 }
 
 pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     let content = GtkBox::new(Orientation::Vertical, 16);
-    
+
     let card = GtkBox::new(Orientation::Vertical, 10);
     card.add_css_class("shortcut-card");
     card.add_css_class("detail-card");
     card.set_margin_top(10);
     card.set_hexpand(true);
-
 
     let infoicon = gtk4::Image::from_file("/var/lib/cynager/icons/appearance.svg");
     infoicon.set_pixel_size(54);
@@ -578,7 +619,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     wallhead.set_hexpand(true);
 
     let mons = get_monitors();
-    
+
     let monwalls = Stack::new();
     monwalls.set_margin_start(20);
     monwalls.set_transition_type(gtk4::StackTransitionType::SlideLeftRight);
@@ -596,7 +637,11 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
         let found: Option<String> = doc
             .get("set", "walls")
             .and_then(|v| v.as_map())
-            .and_then(|walls| walls.iter().find(|e| e.value.as_str() == Some(monitor.as_str())))
+            .and_then(|walls| {
+                walls
+                    .iter()
+                    .find(|e| e.value.as_str() == Some(monitor.as_str()))
+            })
             .map(|e| e.key.to_string());
 
         let wallpaper: String = match found {
@@ -637,7 +682,11 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
             .build();
 
         if wallpaper != "none" {
-            let path = format!("{}/{}", std::env::var("HOME").unwrap_or_default(), wallpaper);
+            let path = format!(
+                "{}/{}",
+                std::env::var("HOME").unwrap_or_default(),
+                wallpaper
+            );
             let wallrnimg = build_round_wallpaper(&path, 20.0);
             wallrnimg.set_tooltip_text(Some(&wallpaper));
             wallrnpreview.append(&wallrnimg);
@@ -712,7 +761,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
         let title = Label::new(Some("Add Wallpaper"));
         title.add_css_class("title");
         outer.append(&title);
-        
+
         let drop_box = GtkBox::new(Orientation::Vertical, 12);
         drop_box.set_halign(Align::Fill);
         drop_box.set_valign(Align::Fill);
@@ -767,7 +816,12 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
                 let is_image: bool = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| matches!(e.to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"))
+                    .map(|e| {
+                        matches!(
+                            e.to_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+                        )
+                    })
                     .unwrap_or(false);
 
                 if !is_image {
@@ -850,7 +904,9 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     themetitle.add_css_class("frame-title");
     themetitle.set_halign(Align::Start);
 
-    let themesubtitle = Label::new(Some("Change the theme Dark/Light mode for GTK based applications."));
+    let themesubtitle = Label::new(Some(
+        "Change the theme Dark/Light mode for GTK based applications.",
+    ));
     themesubtitle.add_css_class("frame-subtitle");
     themesubtitle.set_halign(Align::Start);
 
@@ -928,7 +984,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
 
     themetogglecontainter.append(&lightthemeghostbtn);
     themetogglecontainter.append(&darkthemeghostbtn);
-    
+
     themebox.append(&themetogglecontainter);
 
     themeframe.set_child(Some(&themebox));
@@ -937,7 +993,9 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     cursortitle.add_css_class("frame-title");
     cursortitle.set_halign(Align::Start);
 
-    let cursorsubtitle = Label::new(Some("Change the cursor theme and size for GTK based applications."));
+    let cursorsubtitle = Label::new(Some(
+        "Change the cursor theme and size for GTK based applications.",
+    ));
     cursorsubtitle.add_css_class("frame-subtitle");
     cursorsubtitle.set_halign(Align::Start);
 
@@ -951,7 +1009,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     let cursorframe = Frame::new(None);
 
     let cursorbox = GtkBox::new(Orientation::Vertical, 5);
-    
+
     let cursorrow = GtkBox::new(Orientation::Horizontal, 20);
     cursorrow.set_hexpand(true);
     cursorrow.set_margin_start(20);
@@ -1002,7 +1060,10 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     size_dropdown.set_valign(Align::Center);
     size_dropdown.remove_css_class("background");
 
-    let size_idx = sizes.iter().position(|s| *s == current_cursor_size).unwrap_or(1);
+    let size_idx = sizes
+        .iter()
+        .position(|s| *s == current_cursor_size)
+        .unwrap_or(1);
     size_dropdown.set_selected(size_idx as u32);
 
     theme_dropdown.connect_selected_notify({
@@ -1056,8 +1117,12 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
             let theme_idx = theme_dropdown.selected() as usize;
             let size_idx = size_dropdown.selected() as usize;
 
-            let Some(theme) = cursor_themes.get(theme_idx) else { return };
-            let Some(size) = sizes.get(size_idx) else { return };
+            let Some(theme) = cursor_themes.get(theme_idx) else {
+                return;
+            };
+            let Some(size) = sizes.get(size_idx) else {
+                return;
+            };
 
             set_cursor_theme(theme);
             set_cursor_size(*size);

@@ -1,8 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, DrawingArea, EventControllerKey, Frame, GestureDrag, Image,
-    Label, Orientation, Overlay, Revealer, RevealerTransitionType, ScrolledWindow, gdk, gio,
-    glib,
+    Label, Orientation, Overlay, Revealer, RevealerTransitionType, ScrolledWindow, gdk, gio, glib,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -42,7 +41,11 @@ impl Toast {
         revealer.set_can_target(false);
         revealer.set_child(Some(&bubble));
 
-        Self { revealer, label, generation: Rc::new(RefCell::new(0)) }
+        Self {
+            revealer,
+            label,
+            generation: Rc::new(RefCell::new(0)),
+        }
     }
 
     fn show(&self, text: &str) {
@@ -76,11 +79,6 @@ fn caption(text: &str) -> Label {
 
 // ───────────────────────────── battery percentage & health ─────────────────────────────
 
-/// the gauge is a 270° horseshoe opening at the bottom, split into 5 segments
-const GAUGE_START_DEG: f64 = 135.0;
-const GAUGE_SWEEP_DEG: f64 = 270.0;
-const GAUGE_SEGMENTS: usize = 5;
-
 /// seconds between refreshes while the page is open
 const REFRESH_SECS: u32 = 5;
 
@@ -90,13 +88,14 @@ struct BatteryInfo {
     charging: bool,
     /// full-charge capacity as a share of design capacity, 0..=100
     health: Option<f64>,
-    full_wh: Option<f64>,
-    design_wh: Option<f64>,
-    cycles: Option<f64>,
 }
 
 fn read_num(dir: &Path, file: &str) -> Option<f64> {
-    fs::read_to_string(dir.join(file)).ok()?.trim().parse::<f64>().ok()
+    fs::read_to_string(dir.join(file))
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
 }
 
 fn find_battery_dir() -> Option<PathBuf> {
@@ -156,9 +155,6 @@ fn load_battery() -> Result<BatteryInfo, &'static str> {
         charge: charge.clamp(0.0, 100.0),
         charging,
         health,
-        full_wh: full,
-        design_wh: design,
-        cycles: read_num(&dir, "cycle_count"),
     })
 }
 
@@ -177,206 +173,227 @@ fn health_word(p: f64) -> (&'static str, (f64, f64, f64)) {
     }
 }
 
-/// colour of the gauge, driven by the current charge
-fn charge_color(pct: f64, charging: bool) -> (f64, f64, f64) {
-    if charging {
-        (0.30, 0.78, 0.47)
-    } else if pct <= 15.0 {
-        (0.90, 0.30, 0.30)
-    } else if pct <= 30.0 {
-        (0.95, 0.70, 0.25)
+// ───────────────────────────── device battery cards ─────────────────────────────
+
+struct Device {
+    name: String,
+    icon: &'static str,
+    /// charge, 0..=100 (None when the device doesn't report it)
+    level: Option<f64>,
+    charging: bool,
+}
+
+/// marketing names that firmware leaves behind instead of a real model
+fn is_placeholder(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    s.len() < 3
+        || l.contains("o.e.m")
+        || l.contains("not specified")
+        || l.contains("system version")
+        || l.contains("system product")
+        || l == "none"
+        || l == "default string"
+}
+
+fn laptop_name() -> String {
+    ["product_version", "product_name"]
+        .iter()
+        .filter_map(|f| fs::read_to_string(format!("/sys/class/dmi/id/{f}")).ok())
+        .map(|s| s.trim().to_string())
+        .find(|s| !is_placeholder(s))
+        .unwrap_or_else(|| "This Laptop".to_string())
+}
+
+/// pick a themed icon from the device's name
+fn peripheral_icon(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+
+    if has(&["mouse", "trackball", "trackpad", "mx master", "mx anywhere"]) {
+        "input-mouse-symbolic"
+    } else if has(&["keyboard", "keys"]) {
+        "input-keyboard-symbolic"
+    } else if has(&[
+        "controller",
+        "gamepad",
+        "dualsense",
+        "dualshock",
+        "xbox",
+        "joy-con",
+    ]) {
+        "input-gaming-symbolic"
+    } else if has(&["headphone", "headset", "buds", "airpods"]) {
+        "audio-headphones-symbolic"
+    } else if has(&["pen", "stylus"]) {
+        "input-tablet-symbolic"
     } else {
-        (0.30, 0.78, 0.47)
+        "battery-level-50-symbolic"
     }
 }
 
-fn hex((r, g, b): (f64, f64, f64)) -> String {
-    format!("#{:02x}{:02x}{:02x}", (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+fn status_is_charging(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("status"))
+        .map(|s| s.trim().eq_ignore_ascii_case("charging"))
+        .unwrap_or(false)
 }
 
-fn build_charge_gauge(value: Rc<Cell<Option<f64>>>, charging: Rc<Cell<bool>>) -> DrawingArea {
-    let area = DrawingArea::new();
-    area.set_content_width(300);
-    area.set_content_height(240);
-    area.set_halign(Align::Center);
+/// this laptop first, then every wireless mouse / keyboard / pad the kernel exposes
+fn load_devices() -> Vec<Device> {
+    let mut devices = Vec::new();
 
-    area.set_draw_func(move |area, cr, w, h| {
-        #[allow(deprecated)]
-        let c = area.style_context().color();
-        let (tr, tg, tb) = (c.red() as f64, c.green() as f64, c.blue() as f64);
+    if let Ok(b) = load_battery() {
+        devices.push(Device {
+            name: laptop_name(),
+            icon: "computer-laptop-symbolic",
+            level: Some(b.charge),
+            charging: b.charging,
+        });
+    }
 
-        let (w, h) = (w as f64, h as f64);
-        let line = 22.0;
-        let (cx, cy) = (w / 2.0, h * 0.54);
-        let r = (w / 2.0).min(h * 0.46) - line / 2.0 - 2.0;
+    let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/power_supply")
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    dirs.sort();
 
-        let deg = std::f64::consts::PI / 180.0;
-        let start = GAUGE_START_DEG * deg;
-        let sweep = GAUGE_SWEEP_DEG * deg;
-        let seg = sweep / GAUGE_SEGMENTS as f64;
-        let cap = (line / 2.0) / r; // angle taken up by a round cap
-        let gap = 4.0 * deg; // visible gap between two segments
-
-        let pct = value.get();
-        let (fr, fg, fb) = pct
-            .map(|p| charge_color(p, charging.get()))
-            .unwrap_or((0.5, 0.5, 0.5));
-
-        // soft glow behind the dial
-        if pct.is_some() {
-            let glow = gtk4::cairo::RadialGradient::new(cx, cy, 0.0, cx, cy, r * 1.15);
-            glow.add_color_stop_rgba(0.0, fr, fg, fb, 0.20);
-            glow.add_color_stop_rgba(1.0, fr, fg, fb, 0.0);
-            cr.arc(cx, cy, r * 1.15, 0.0, std::f64::consts::TAU);
-            let _ = cr.set_source(&glow);
-            let _ = cr.fill();
+    for dir in dirs {
+        let is_battery = fs::read_to_string(dir.join("type"))
+            .map(|t| t.trim() == "Battery")
+            .unwrap_or(false);
+        let is_device = fs::read_to_string(dir.join("scope"))
+            .map(|s| s.trim() == "Device")
+            .unwrap_or(false);
+        if !(is_battery && is_device) {
+            continue;
         }
 
-        cr.set_line_width(line);
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        let name = fs::read_to_string(dir.join("model_name"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| dir.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "Unknown device".to_string());
 
-        let value_angle = pct.map(|p| start + sweep * (p / 100.0));
+        devices.push(Device {
+            icon: peripheral_icon(&name),
+            level: read_num(&dir, "capacity").map(|c| c.clamp(0.0, 100.0)),
+            charging: status_is_charging(&dir),
+            name,
+        });
+    }
 
-        for i in 0..GAUGE_SEGMENTS {
-            let a0 = start + seg * i as f64 + gap / 2.0 + cap;
-            let a1 = start + seg * (i + 1) as f64 - gap / 2.0 - cap;
+    devices
+}
 
-            // empty track
-            cr.set_source_rgba(tr, tg, tb, 0.14);
-            cr.new_sub_path();
-            cr.arc(cx, cy, r, a0, a1);
-            let _ = cr.stroke();
+fn build_device_card(d: &Device) -> GtkBox {
+    let card = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(18)
+        .hexpand(false)
+        .width_request(200)
+        .css_classes(["deviceCard"])
+        .build();
 
-            // filled part of this segment
-            if let Some(v) = value_angle {
-                let end = a1.min(v);
-                if end > a0 {
-                    cr.set_source_rgb(fr, fg, fb);
-                    cr.new_sub_path();
-                    cr.arc(cx, cy, r, a0, end);
-                    let _ = cr.stroke();
-                }
+    let icon = Image::from_icon_name(d.icon);
+    icon.set_pixel_size(72);
+    icon.set_valign(Align::Center);
+    icon.add_css_class("deviceIcon");
+
+    let name = Label::new(Some(&d.name));
+    name.add_css_class("deviceName");
+    name.set_halign(Align::Start);
+    name.set_xalign(0.0);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name.set_max_width_chars(22);
+
+    let level = Label::new(None);
+    level.add_css_class("deviceLevel");
+    level.set_halign(Align::Start);
+    level.set_xalign(0.0);
+    match d.level {
+        Some(p) => {
+            let suffix = if d.charging { " · Charging" } else { "" };
+            level.set_text(&format!("Battery level: {p:.0}%{suffix}"));
+            if p <= 15.0 && !d.charging {
+                level.add_css_class("low");
             }
         }
+        None => level.set_text("Battery level: Unknown"),
+    }
 
-        // knob at the current value
-        if let Some(v) = value_angle {
-            let v = v.clamp(start + gap / 2.0 + cap, start + sweep - gap / 2.0 - cap);
-            let (kx, ky) = (cx + r * v.cos(), cy + r * v.sin());
-            cr.new_sub_path();
-            cr.arc(kx, ky, line * 0.62, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgb(fr, fg, fb);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
-            cr.set_line_width(2.5);
-            let _ = cr.stroke();
-        }
-    });
+    let side = GtkBox::new(Orientation::Vertical, 8);
+    side.set_valign(Align::Center);
+    side.set_hexpand(true);
+    side.append(&name);
+    // side.append(&gtk4::Separator::new(Orientation::Horizontal));
+    side.append(&level);
 
-    area
+    card.append(&icon);
+    card.append(&side);
+    card
 }
 
-fn build_health_card() -> Frame {
+/// horizontal strip of device cards; drag with the mouse to scroll it sideways
+fn build_devices_scroller() -> Frame {
     let frame = Frame::new(None);
-    let outer = GtkBox::new(Orientation::Vertical, 8);
-    outer.set_margin_top(20);
-    outer.set_margin_bottom(20);
-    outer.set_margin_start(20);
-    outer.set_margin_end(20);
+    let cards_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(20)
+        .margin_start(20)
+        .margin_end(20)
+        .build();
 
-    let value: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
-    let charging: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-    let gauge = build_charge_gauge(value.clone(), charging.clone());
+    let scroller = ScrolledWindow::builder()
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .hscrollbar_policy(gtk4::PolicyType::Always)
+        .hexpand(true)
+        .child(&cards_box)
+        .build();
 
-    // charge percentage + "Fair Health (70%)" sit inside the dial
-    let pct_lbl = Label::new(None);
-    pct_lbl.set_halign(Align::Center);
+    {
+        let hadj = scroller.hadjustment();
+        let start = Rc::new(Cell::new(0.0_f64));
 
-    let state_lbl = Label::new(None);
-    state_lbl.add_css_class("row-label");
-    state_lbl.set_halign(Align::Center);
-
-    let text = GtkBox::new(Orientation::Vertical, 2);
-    text.set_halign(Align::Center);
-    text.set_valign(Align::Center);
-    text.set_can_target(false);
-    text.append(&pct_lbl);
-    text.append(&state_lbl);
-
-    let overlay = Overlay::new();
-    overlay.set_halign(Align::Center);
-    overlay.set_child(Some(&gauge));
-    overlay.add_overlay(&text);
-
-    let detail = caption("");
-    detail.set_halign(Align::Center);
-    detail.set_xalign(0.5);
-    detail.set_justify(gtk4::Justification::Center);
-
-    outer.append(&overlay);
-    outer.append(&detail);
-    frame.set_child(Some(&outer));
+        let drag = GestureDrag::new();
+        drag.set_button(gdk::BUTTON_PRIMARY);
+        {
+            let hadj = hadj.clone();
+            let start = start.clone();
+            drag.connect_drag_begin(move |_, _, _| start.set(hadj.value()));
+        }
+        {
+            let hadj = hadj.clone();
+            let start = start.clone();
+            drag.connect_drag_update(move |_, dx, _| {
+                let max = (hadj.upper() - hadj.page_size()).max(hadj.lower());
+                hadj.set_value((start.get() - dx).clamp(hadj.lower(), max));
+            });
+        }
+        scroller.add_controller(drag);
+    }
 
     let refresh: Rc<dyn Fn()> = {
-        let gauge = gauge.clone();
+        let cards_box = cards_box.clone();
         Rc::new(move || {
-            // 1/1024 pt units: 46080 = 45 pt, 22528 = 22 pt
-            match load_battery() {
-                Ok(b) => {
-                    value.set(Some(b.charge));
-                    charging.set(b.charging);
-
-                    pct_lbl.set_markup(&format!(
-                        "<span size=\"46080\" weight=\"bold\">{:.0}</span><span size=\"22528\" weight=\"bold\"> %</span>",
-                        b.charge
-                    ));
-
-                    match b.health {
-                        Some(hp) => {
-                            let (word, color) = health_word(hp);
-                            state_lbl.set_markup(&format!(
-                                "<span foreground=\"{}\" weight=\"bold\">{} Health ({:.0}%)</span>",
-                                hex(color),
-                                word,
-                                hp
-                            ));
-                        }
-                        None => state_lbl.set_text("Health unavailable"),
-                    }
-
-                    let mut parts: Vec<String> = Vec::new();
-                    if b.charging {
-                        parts.push("Charging".to_string());
-                    }
-                    if let (Some(f), Some(d)) = (b.full_wh, b.design_wh) {
-                        parts.push(format!("Holds {f:.1} Wh of {d:.1} Wh design capacity"));
-                    }
-                    if let Some(c) = b.cycles {
-                        parts.push(format!("{c:.0} cycles"));
-                    }
-                    detail.set_text(&parts.join(" · "));
-                }
-                Err(msg) => {
-                    value.set(None);
-                    charging.set(false);
-                    pct_lbl.set_markup("<span size=\"46080\" weight=\"bold\">—</span>");
-                    state_lbl.set_text("Unavailable");
-                    detail.set_text(msg);
-                }
+            while let Some(child) = cards_box.first_child() {
+                cards_box.remove(&child);
             }
-            gauge.queue_draw();
+            let devices = load_devices();
+            if devices.is_empty() {
+                cards_box.append(&caption("No battery-powered devices found"));
+            }
+            for d in &devices {
+                cards_box.append(&build_device_card(d));
+            }
         })
     };
 
     {
         let refresh = refresh.clone();
-        frame.connect_map(move |_| refresh());
+        scroller.connect_map(move |_| refresh());
     }
 
-    // keep the percentage live; stops by itself once the page is gone
     {
-        let refresh = refresh.clone();
-        let weak = gauge.downgrade();
+        let weak = cards_box.downgrade();
         glib::timeout_add_seconds_local(REFRESH_SECS, move || match weak.upgrade() {
             Some(_) => {
                 refresh();
@@ -385,6 +402,8 @@ fn build_health_card() -> Frame {
             None => glib::ControlFlow::Break,
         });
     }
+
+    frame.set_child(Some(&scroller));
 
     frame
 }
@@ -683,7 +702,9 @@ fn build_limit_card(toast: &Toast) -> Frame {
     outer.append(&legend);
 
     if !installed {
-        let note = caption("TLP isn't installed, so the charge limit can't be changed. Install the tlp package to use this.");
+        let note = caption(
+            "TLP isn't installed, so the charge limit can't be changed. Install the tlp package to use this.",
+        );
         note.set_margin_top(6);
         outer.append(&note);
     } else if bat_dir.is_none() {
@@ -755,7 +776,6 @@ fn section_head(title: &str, subtitle: &str) -> GtkBox {
     head
 }
 
-/// shown instead of the battery cards on machines without a battery (desktop PCs)
 fn build_no_battery_card() -> Frame {
     let frame = Frame::new(None);
 
@@ -771,7 +791,7 @@ fn build_no_battery_card() -> Frame {
     title.add_css_class("shortcut-title");
     title.set_halign(Align::Center);
 
-    let msg = Label::new(Some("This device doesn't seem to have a battery, so there's nothing to show here."));
+    let msg = Label::new(Some("Power storage capacitor device might not be present"));
     msg.add_css_class("shortcut-desc");
     msg.set_halign(Align::Center);
     msg.set_justify(gtk4::Justification::Center);
@@ -814,14 +834,13 @@ pub fn build_battery_page() -> Overlay {
     let toast = Toast::new();
 
     if find_battery_dir().is_none() {
-        // desktop PC: nothing else to show
         content.append(&build_no_battery_card());
     } else {
         content.append(&section_head(
-            "Battery Percentage and Health",
-            "Current charge, and how much capacity your battery has left compared to when it was new.",
+            "Battery Levels",
+            "Charge level of this laptop and any wireless devices connected to it.",
         ));
-        content.append(&build_health_card());
+        content.append(&build_devices_scroller());
 
         content.append(&section_head(
             "Charge Control",

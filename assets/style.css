@@ -579,7 +579,7 @@ progressbar.storage-bar progress {
 }
 progressbar.storage-bar-warn progress { background: #f5a524; }
 progressbar.storage-bar-crit progress { background: #e5173f; }
- 
+
 .storage-badge {
     font-size: 10px;
     font-weight: 600;
@@ -587,7 +587,7 @@ progressbar.storage-bar-crit progress { background: #e5173f; }
     border-radius: 999px;
     background: alpha(currentColor, 0.12);
 }
- 
+
 
 
 tooltip {
@@ -933,4 +933,31 @@ scale marks {
 
 scale marks.top, scale marks.bottom {
     padding: 4px 0;
+}
+
+.deviceCard {
+    padding: 15px 25px 15px 15px;
+    background-color: rgba(255, 255, 255, 0);
+    border: 2px solid transparent;
+    border-radius: 40px;
+    min-width: 340px;
+}
+
+.deviceIcon {
+    opacity: 0.85;
+}
+
+.deviceName {
+    font-size: 22px;
+    font-weight: 600;
+}
+
+.deviceLevel {
+    font-size: 13px;
+    font-weight: 400;
+    color: #ffffffbd;
+}
+
+.deviceLevel.low {
+    color: #e64d4d;
 }
