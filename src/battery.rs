@@ -1,7 +1,8 @@
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DrawingArea, EventControllerKey, Frame, GestureDrag, Image,
-    Label, Orientation, Overlay, Revealer, RevealerTransitionType, ScrolledWindow, gdk, gio, glib,
+    Align, Box as GtkBox, Button, DrawingArea, EventControllerKey, Frame, GestureClick,
+    GestureDrag, Image, Label, Orientation, Overlay, Revealer, RevealerTransitionType,
+    ScrolledWindow, gdk, gio, glib,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -620,10 +621,8 @@ fn build_devices_scroller() -> Frame {
 
 /// the only charge limits that can be picked
 const THRESHOLDS: [f64; 3] = [60.0, 80.0, 100.0];
-/// labelled ticks on the slider
-const SLIDER_MARKS: [f64; 6] = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0];
-/// horizontal padding of the slider track inside its drawing area
-const SLIDER_PAD: f64 = 26.0;
+/// height of the pill and the health badge
+const PILL_H: i32 = 76;
 
 fn tlp_installed() -> bool {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -691,78 +690,206 @@ fn current_limit(dir: &Path) -> Option<f64> {
     read_num(dir, "charge_control_end_threshold").map(|v| v.clamp(0.0, 100.0))
 }
 
-fn x_to_value(area: &DrawingArea, x: f64) -> f64 {
-    let gw = (area.width() as f64 - 2.0 * SLIDER_PAD).max(1.0);
-    ((x - SLIDER_PAD) / gw * 100.0).clamp(0.0, 100.0)
+fn stop_index(v: f64) -> usize {
+    let n = nearest_stop(v);
+    THRESHOLDS
+        .iter()
+        .position(|t| *t == n)
+        .unwrap_or(THRESHOLDS.len() - 1)
 }
 
-/// 0-100 track in steps of 20. The coloured line is the battery's health, the thumb is
-/// the charge limit. Only 60 / 80 / 100 can be selected.
-fn build_limit_slider(
-    selected: Rc<Cell<f64>>,
-    health: Rc<Cell<Option<f64>>>,
-    enabled: bool,
-) -> DrawingArea {
+/// theme text colour, plus whether the theme is a light one (dark text)
+fn text_rgb(area: &DrawingArea) -> (f64, f64, f64, bool) {
+    #[allow(deprecated)]
+    let c = area.style_context().color();
+    let (r, g, b) = (c.red() as f64, c.green() as f64, c.blue() as f64);
+    (r, g, b, 0.299 * r + 0.587 * g + 0.114 * b < 0.5)
+}
+
+fn center_text(cr: &gtk4::cairo::Context, text: &str, cx: f64, cy: f64) {
+    if let Ok(e) = cr.text_extents(text) {
+        cr.move_to(
+            cx - (e.width() / 2.0 + e.x_bearing()),
+            cy - (e.height() / 2.0 + e.y_bearing()),
+        );
+        let _ = cr.show_text(text);
+    }
+}
+
+/// Slides the highlight to wherever `selected` points, one frame at a time.
+fn start_slide(
+    area: &DrawingArea,
+    pos: &Rc<Cell<f64>>,
+    running: &Rc<Cell<bool>>,
+    selected: &Rc<Cell<f64>>,
+) {
+    if running.replace(true) {
+        return; // already animating, it re-reads `selected` every frame
+    }
+    let (area, pos, running, selected) =
+        (area.clone(), pos.clone(), running.clone(), selected.clone());
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        let target = stop_index(selected.get()) as f64;
+        let d = target - pos.get();
+        if d.abs() < 0.01 {
+            pos.set(target);
+            area.queue_draw();
+            running.set(false);
+            return glib::ControlFlow::Break;
+        }
+        pos.set(pos.get() + d * 0.25);
+        area.queue_draw();
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Outline-only selector: 60 % / 80 % / 100 %. The selected segment has a thicker border.
+/// `pos` is the highlight's position in segments (0.0 ..= 2.0) so it can slide.
+fn build_limit_pill(pos: Rc<Cell<f64>>, enabled: bool) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_height(84);
-    area.set_hexpand(true);
-    area.set_focusable(true);
+    area.set_content_width(380);
+    area.set_content_height(PILL_H);
+    area.set_hexpand(false);
+    area.set_halign(Align::Start);
+    area.set_focusable(enabled);
     if enabled {
         area.set_cursor_from_name(Some("pointer"));
     }
 
     area.set_draw_func(move |area, cr, w, h| {
-        #[allow(deprecated)]
-        let c = area.style_context().color();
-        let (tr, tg, tb) = (c.red() as f64, c.green() as f64, c.blue() as f64);
-
-        let (w, _h) = (w as f64, h as f64);
-        let gw = (w - 2.0 * SLIDER_PAD).max(1.0);
-        let (ty, th) = (30.0, 12.0);
-        let x_of = |v: f64| SLIDER_PAD + gw * (v / 100.0).clamp(0.0, 1.0);
-
-        // track
-        crate::home::rounded_rect(cr, SLIDER_PAD, ty - th / 2.0, gw, th, th / 2.0);
-        cr.set_source_rgba(tr, tg, tb, 0.14);
-        let _ = cr.fill();
-
-        // battery health, as a coloured line from 0 up to the health value
-        if let Some(hp) = health.get() {
-            let (r, g, b) = health_word(hp).1;
-            let fw = (gw * hp / 100.0).max(th);
-            crate::home::rounded_rect(cr, SLIDER_PAD, ty - th / 2.0, fw, th, th / 2.0);
-            cr.set_source_rgb(r, g, b);
-            let _ = cr.fill();
-        }
-
-        // ticks + numbers
-        cr.set_font_size(11.0);
-        cr.set_line_width(1.0);
-        for m in SLIDER_MARKS {
-            let x = x_of(m);
-            let pickable = THRESHOLDS.contains(&m);
-            let alpha = if pickable { 0.75 } else { 0.32 };
-
-            cr.set_source_rgba(tr, tg, tb, alpha);
-            cr.move_to(x + 0.5, ty + th / 2.0 + 5.0);
-            cr.line_to(x + 0.5, ty + th / 2.0 + 11.0);
-            let _ = cr.stroke();
-
-            let label = format!("{m:.0}");
-            cr.move_to(x - label.len() as f64 * 3.3, ty + th / 2.0 + 27.0);
-            let _ = cr.show_text(&label);
-        }
-
-        // thumb on the charge limit
-        let tx = x_of(selected.get());
+        let (tr, tg, tb, _) = text_rgb(area);
+        let (w, h) = (w as f64, h as f64);
         let a = if enabled { 1.0 } else { 0.5 };
-        cr.new_sub_path();
-        cr.arc(tx, ty, 13.0, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96 * a);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.38, 0.62, 1.0, a);
-        cr.set_line_width(3.0);
+        let seg_w = w / THRESHOLDS.len() as f64;
+        let radius = 10.0; // only the container is rounded
+        let hx = pos.get() * seg_w; // left edge of the selected segment
+
+        // container: border only, no fill
+        crate::home::rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
+        cr.set_source_rgba(tr, tg, tb, 0.28 * a);
+        cr.set_line_width(1.0);
         let _ = cr.stroke();
+
+        // selected segment: same border, 1px thicker (2px vs 1px). Square corners of its own,
+        // it only follows the container's rounding where it touches it.
+        let _ = cr.save();
+        cr.rectangle(hx, 0.0, seg_w, h);
+        cr.clip();
+        crate::home::rounded_rect(cr, 1.0, 1.0, w - 2.0, h - 2.0, (radius - 0.5).max(0.0));
+        cr.set_source_rgba(tr, tg, tb, 0.9 * a);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+
+        // its inner (straight) edges, kept inside the container's outline
+        let _ = cr.save();
+        crate::home::rounded_rect(cr, 0.0, 0.0, w, h, radius);
+        cr.clip();
+        cr.set_source_rgba(tr, tg, tb, 0.9 * a);
+        cr.set_line_width(1.0);
+        for x in [hx, hx + seg_w] {
+            if x > 1.0 && x < w - 1.0 {
+                cr.move_to(x, 0.0);
+                cr.line_to(x, h);
+                let _ = cr.stroke();
+            }
+        }
+        let _ = cr.restore();
+
+        // labels
+        cr.select_font_face(
+            "Sans",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(17.0);
+        for (i, stop) in THRESHOLDS.iter().enumerate() {
+            let active = (pos.get() - i as f64).abs() < 0.5;
+            cr.set_source_rgba(tr, tg, tb, (if active { 0.95 } else { 0.55 }) * a);
+            center_text(
+                cr,
+                &format!("{stop:.0}%"),
+                seg_w * (i as f64 + 0.5),
+                h / 2.0,
+            );
+        }
+    });
+
+    area
+}
+
+/// Round badge to the right of the pill: battery health as a ring + percentage.
+fn build_health_badge(health: Rc<Cell<Option<f64>>>) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(PILL_H);
+    area.set_content_height(PILL_H);
+    area.set_hexpand(false);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+
+    area.set_draw_func(move |area, cr, w, h| {
+        let (tr, tg, tb, _) = text_rgb(area);
+        let (w, h) = (w as f64, h as f64);
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        let r = w.min(h) / 2.0 - 1.0;
+        let tau = std::f64::consts::TAU;
+
+        // border only, no fill (matches the pill)
+        cr.new_sub_path();
+        cr.arc(cx, cy, r, 0.0, tau);
+        cr.set_source_rgba(tr, tg, tb, 0.28);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        match health.get() {
+            Some(hp) => {
+                let (hr, hg, hb) = health_word(hp).1;
+                let rr = r - 7.0;
+
+                // ring: track, then the health share on top
+                cr.set_line_width(4.0);
+                cr.new_sub_path();
+                cr.arc(cx, cy, rr, 0.0, tau);
+                cr.set_source_rgba(tr, tg, tb, 0.12);
+                let _ = cr.stroke();
+
+                cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                cr.new_sub_path();
+                let top = -std::f64::consts::FRAC_PI_2;
+                cr.arc(cx, cy, rr, top, top + tau * (hp / 100.0).clamp(0.01, 1.0));
+                cr.set_source_rgb(hr, hg, hb);
+                let _ = cr.stroke();
+                cr.set_line_cap(gtk4::cairo::LineCap::Butt);
+
+                cr.select_font_face(
+                    "Sans",
+                    gtk4::cairo::FontSlant::Normal,
+                    gtk4::cairo::FontWeight::Bold,
+                );
+                cr.set_font_size(15.0);
+                cr.set_source_rgba(tr, tg, tb, 0.95);
+                center_text(cr, &format!("{hp:.0}%"), cx, cy - 4.0);
+
+                cr.select_font_face(
+                    "Sans",
+                    gtk4::cairo::FontSlant::Normal,
+                    gtk4::cairo::FontWeight::Normal,
+                );
+                cr.set_font_size(9.0);
+                cr.set_source_rgba(tr, tg, tb, 0.6);
+                center_text(cr, "health", cx, cy + 11.0);
+            }
+            None => {
+                cr.select_font_face(
+                    "Sans",
+                    gtk4::cairo::FontSlant::Normal,
+                    gtk4::cairo::FontWeight::Bold,
+                );
+                cr.set_font_size(18.0);
+                cr.set_source_rgba(tr, tg, tb, 0.5);
+                center_text(cr, "–", cx, cy);
+            }
+        }
     });
 
     area
@@ -786,21 +913,29 @@ fn build_limit_card(toast: &Toast) -> Frame {
     let installed = tlp_installed();
     let enabled = installed && bat_dir.is_some();
 
-    // thumb starts on whatever limit TLP has set right now
+    // starts on whatever limit TLP has set right now
     let initial = bat_dir.as_deref().and_then(current_limit).unwrap_or(100.0);
     let selected = Rc::new(Cell::new(initial));
     let applied = Rc::new(Cell::new(initial));
     let health: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+    let pos = Rc::new(Cell::new(stop_index(initial) as f64));
+    let running = Rc::new(Cell::new(false));
 
-    let value_lbl = Label::new(Some(&format!("{initial:.0} %")));
-    value_lbl.add_css_class("shortcut-title");
-    value_lbl.set_halign(Align::Start);
+    let hint_lbl = Label::new(Some(stop_hint(initial)));
+    hint_lbl.add_css_class("row-caption");
+    hint_lbl.set_halign(Align::Start);
+    hint_lbl.set_xalign(0.0);
+    hint_lbl.set_margin_start(20);
+    hint_lbl.set_wrap(true);
 
-    let hint_lbl = caption(stop_hint(initial));
+    let pill = build_limit_pill(pos.clone(), enabled);
+    let badge = build_health_badge(health.clone());
 
-    let area = build_limit_slider(selected.clone(), health.clone(), enabled);
-
-    let legend = caption("");
+    let control = GtkBox::new(Orientation::Horizontal, 14);
+    control.set_halign(Align::Start);
+    control.set_margin_top(6);
+    control.append(&pill);
+    control.append(&badge);
 
     let apply = Button::with_label("Apply");
     apply.add_css_class("sub-btn");
@@ -808,44 +943,39 @@ fn build_limit_card(toast: &Toast) -> Frame {
     apply.set_sensitive(false);
     apply.set_cursor_from_name(Some("pointer"));
 
-    // one place that moves the thumb and keeps the labels + button in step
+    // one place that changes the limit and keeps the label, highlight and button in step
     let set_value: Rc<dyn Fn(f64)> = {
         let selected = selected.clone();
         let applied = applied.clone();
-        let value_lbl = value_lbl.clone();
         let hint_lbl = hint_lbl.clone();
         let apply = apply.clone();
-        let area = area.clone();
+        let pill = pill.clone();
+        let pos = pos.clone();
+        let running = running.clone();
         Rc::new(move |v: f64| {
             selected.set(v);
-            value_lbl.set_text(&format!("{v:.0} %"));
             hint_lbl.set_text(stop_hint(v));
             apply.set_sensitive(enabled && (v - applied.get()).abs() > 0.5);
-            area.queue_draw();
+            start_slide(&pill, &pos, &running, &selected);
         })
     };
 
     if enabled {
-        // click / drag: snaps to 60, 80 or 100 (anything lower lands on 60)
-        let drag = GestureDrag::new();
+        // click a segment to pick that limit
+        let click = GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
         {
-            let area = area.clone();
+            let pill = pill.clone();
             let set_value = set_value.clone();
-            drag.connect_drag_begin(move |_, x, _| {
-                area.grab_focus();
-                set_value(nearest_stop(x_to_value(&area, x)));
+            click.connect_pressed(move |_, _, x, _| {
+                pill.grab_focus();
+                let w = (pill.width() as f64).max(1.0);
+                let idx = ((x / w * THRESHOLDS.len() as f64).floor().max(0.0) as usize)
+                    .min(THRESHOLDS.len() - 1);
+                set_value(THRESHOLDS[idx]);
             });
         }
-        {
-            let area = area.clone();
-            let set_value = set_value.clone();
-            drag.connect_drag_update(move |g, dx, _| {
-                if let Some((sx, _)) = g.start_point() {
-                    set_value(nearest_stop(x_to_value(&area, sx + dx)));
-                }
-            });
-        }
-        area.add_controller(drag);
+        pill.add_controller(click);
 
         // arrow keys step between the allowed limits
         let keys = EventControllerKey::new();
@@ -853,10 +983,7 @@ fn build_limit_card(toast: &Toast) -> Frame {
             let selected = selected.clone();
             let set_value = set_value.clone();
             keys.connect_key_pressed(move |_, key, _, _| {
-                let idx = THRESHOLDS
-                    .iter()
-                    .position(|t| *t == nearest_stop(selected.get()))
-                    .unwrap_or(THRESHOLDS.len() - 1);
+                let idx = stop_index(selected.get());
                 let next = match key {
                     gdk::Key::Left | gdk::Key::Down => idx.saturating_sub(1),
                     gdk::Key::Right | gdk::Key::Up => (idx + 1).min(THRESHOLDS.len() - 1),
@@ -866,7 +993,7 @@ fn build_limit_card(toast: &Toast) -> Frame {
                 glib::Propagation::Stop
             });
         }
-        area.add_controller(keys);
+        pill.add_controller(keys);
     }
 
     {
@@ -904,10 +1031,8 @@ fn build_limit_card(toast: &Toast) -> Frame {
         });
     }
 
-    outer.append(&value_lbl);
+    outer.append(&control);
     outer.append(&hint_lbl);
-    outer.append(&area);
-    outer.append(&legend);
 
     if !installed {
         let note = caption(
@@ -930,18 +1055,24 @@ fn build_limit_card(toast: &Toast) -> Frame {
     frame.set_child(Some(&outer));
 
     let refresh: Rc<dyn Fn()> = {
-        let area = area.clone();
+        let pill = pill.clone();
+        let badge = badge.clone();
         let health = health.clone();
         let selected = selected.clone();
         let applied = applied.clone();
         let set_value = set_value.clone();
         Rc::new(move || {
+            // battery health
             let hp = load_battery().ok().and_then(|b| b.health);
             health.set(hp);
-            legend.set_text(&match hp {
-                Some(p) => format!("Coloured line: battery health ({p:.0}%)"),
-                None => "Battery health isn't reported by this device".to_string(),
-            });
+            match hp {
+                Some(p) => {
+                    badge.set_tooltip_text(Some(&format!("Battery health {p:.0}%")));
+                }
+                None => {
+                    badge.set_tooltip_text(Some("Battery health isn't reported"));
+                }
+            }
 
             if (selected.get() - applied.get()).abs() < 0.5 {
                 if let Some(cur) = bat_dir.as_deref().and_then(current_limit) {
@@ -949,7 +1080,8 @@ fn build_limit_card(toast: &Toast) -> Frame {
                     set_value(cur);
                 }
             }
-            area.queue_draw();
+            pill.queue_draw();
+            badge.queue_draw();
         })
     };
 

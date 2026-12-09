@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "calibrate"
-version = "1.8.12"
+version = "1.8.20"
 dependencies = [
  "dbus",
  "gtk4",
