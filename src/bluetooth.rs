@@ -4,8 +4,10 @@ use gtk4::{
     Revealer, RevealerTransitionType, ScrolledWindow, Switch, Window, gio, glib,
 };
 use std::cell::{Cell, RefCell};
-use std::process::Command;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::home::page_scroller;
@@ -37,7 +39,11 @@ impl Toast {
         revealer.set_can_target(false);
         revealer.set_child(Some(&bubble));
 
-        Self { revealer, label, generation: Rc::new(RefCell::new(0)) }
+        Self {
+            revealer,
+            label,
+            generation: Rc::new(RefCell::new(0)),
+        }
     }
 
     fn show(&self, text: &str) {
@@ -109,18 +115,23 @@ fn btctl(args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         Ok(stdout)
     } else {
-        let err = strip_ansi(&String::from_utf8_lossy(&out.stderr)).trim().to_string();
-        Err(if err.is_empty() { stdout.trim().to_string() } else { err })
+        let err = strip_ansi(&String::from_utf8_lossy(&out.stderr))
+            .trim()
+            .to_string();
+        Err(if err.is_empty() {
+            stdout.trim().to_string()
+        } else {
+            err
+        })
     }
 }
 
 /// bluetoothctl often exits 0 even when the action failed, so look at the output too.
 fn btctl_action(args: &[&str]) -> Result<String, String> {
     let out = btctl(args)?;
-    if let Some(line) = out
-        .lines()
-        .find(|l| l.contains("Failed") || l.contains("not available") || l.contains("No default controller"))
-    {
+    if let Some(line) = out.lines().find(|l| {
+        l.contains("Failed") || l.contains("not available") || l.contains("No default controller")
+    }) {
         return Err(line.trim().to_string());
     }
     Ok(out)
@@ -174,7 +185,9 @@ fn paired_list() -> Vec<(String, String)> {
             return v;
         }
     }
-    btctl(&["paired-devices"]).map(|o| parse_devices(&o)).unwrap_or_default()
+    btctl(&["paired-devices"])
+        .map(|o| parse_devices(&o))
+        .unwrap_or_default()
 }
 
 fn paired_devices() -> Vec<BtDevice> {
@@ -217,7 +230,9 @@ fn scan_nearby() -> Result<Vec<Nearby>, String> {
         return Err("Turn Bluetooth on first".to_string());
     }
     let paired: Vec<String> = paired_list().into_iter().map(|(m, _)| m).collect();
-    let all = btctl(&["devices"]).map(|o| parse_devices(&o)).unwrap_or_default();
+    let all = btctl(&["devices"])
+        .map(|o| parse_devices(&o))
+        .unwrap_or_default();
     Ok(all
         .into_iter()
         .filter(|(mac, name)| {
@@ -228,6 +243,129 @@ fn scan_nearby() -> Result<Vec<Nearby>, String> {
         })
         .map(|(mac, name)| Nearby { mac, name })
         .collect())
+}
+
+/// Waits until one of `ok` / `bad` shows up in bluetoothctl's output.
+/// Auto-answers any "(yes/no)" prompt (passkey confirmation, service authorization).
+fn wait_for(
+    rx: &mpsc::Receiver<String>,
+    send: &mut dyn FnMut(&str),
+    ok: &[&str],
+    bad: &[&str],
+    secs: u64,
+) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut acc = String::new();
+    let mut answered = 0usize;
+
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err("Timed out".to_string());
+        }
+        match rx.recv_timeout(left) {
+            Ok(chunk) => acc.push_str(&strip_ansi(&chunk)),
+            Err(_) => return Err("Timed out".to_string()),
+        }
+
+        let prompts = acc.matches("(yes/no)").count();
+        while answered < prompts {
+            send("yes");
+            answered += 1;
+        }
+
+        if ok.iter().any(|m| acc.contains(m)) {
+            return Ok(acc);
+        }
+        if let Some(line) = acc.lines().find(|l| bad.iter().any(|m| l.contains(m))) {
+            return Err(line.trim().to_string());
+        }
+    }
+}
+
+fn friendly_pair_error(raw: &str) -> String {
+    if raw.contains("AuthenticationFailed") || raw.contains("AuthenticationCanceled") {
+        "Authentication failed. Put the device back in pairing mode (and forget this computer \
+         on the device if it was paired before), then try again."
+            .to_string()
+    } else if raw.contains("AuthenticationRejected") {
+        "The device rejected the pairing request.".to_string()
+    } else if raw.contains("not available") {
+        "Device not found. Press Scan again while it is in pairing mode.".to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Pairs inside ONE bluetoothctl session so a pairing agent is registered
+/// and discovery stays active for the whole attempt.
+fn pair_device(mac: &str) -> Result<(), String> {
+    let mut child = Command::new("bluetoothctl")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run bluetoothctl: {e}"))?;
+
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+
+    // read raw chunks: prompts like "Confirm passkey (yes/no):" have no trailing newline
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0
+                || tx
+                    .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                    .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut send = |cmd: &str| {
+        let _ = writeln!(stdin, "{cmd}");
+        let _ = stdin.flush();
+    };
+
+    send("agent DisplayYesNo");
+    send("default-agent");
+    send("scan on");
+    std::thread::sleep(Duration::from_secs(2)); // let the device object (re)appear
+    send(&format!("pair {mac}"));
+
+    let result = match wait_for(
+        &rx,
+        &mut send,
+        &["Pairing successful"],
+        &["Failed to pair"],
+        45,
+    ) {
+        Ok(_) => {
+            send(&format!("trust {mac}"));
+            send(&format!("connect {mac}"));
+            // best effort: don't fail the pairing if only the connect step fails
+            let _ = wait_for(
+                &rx,
+                &mut send,
+                &["Connection successful"],
+                &["Failed to connect"],
+                12,
+            );
+            Ok(())
+        }
+        // already paired is fine
+        Err(e) if e.contains("AlreadyExists") => Ok(()),
+        Err(e) => Err(friendly_pair_error(&e)),
+    };
+
+    send("scan off");
+    send("quit");
+    let _ = child.wait();
+    result
 }
 
 fn type_icon(icon: &str) -> &'static str {
@@ -335,7 +473,14 @@ fn open_device(parent: Option<Window>, dev: BtDevice, toast: Toast, on_changed: 
     let (frame, details) = section("Details", "Information reported by this device.");
     details.append(&info_row("Address", &dev.mac));
     details.append(&info_row("Type", &type_name(&dev.icon)));
-    details.append(&info_row("Status", if dev.connected { "Connected" } else { "Not connected" }));
+    details.append(&info_row(
+        "Status",
+        if dev.connected {
+            "Connected"
+        } else {
+            "Not connected"
+        },
+    ));
     details.append(&info_row("Trusted", if dev.trusted { "Yes" } else { "No" }));
     details.append(&info_row("Battery", dev.battery.as_deref().unwrap_or("—")));
     content.append(&frame);
@@ -429,8 +574,16 @@ fn build_device_row(dev: &BtDevice, toast: &Toast, trigger: Rc<dyn Fn()>) -> Lis
     }
     row.append(&text);
 
-    let connect = Button::with_label(if dev.connected { "Disconnect" } else { "Connect" });
-    connect.add_css_class(if dev.connected { "destructive-action" } else { "sub-btn" });
+    let connect = Button::with_label(if dev.connected {
+        "Disconnect"
+    } else {
+        "Connect"
+    });
+    connect.add_css_class(if dev.connected {
+        "destructive-action"
+    } else {
+        "sub-btn"
+    });
     connect.add_css_class("sub-btn-small");
     connect.set_valign(Align::Center);
     connect.set_cursor_from_name(Some("pointer"));
@@ -454,15 +607,24 @@ fn build_device_row(dev: &BtDevice, toast: &Toast, trigger: Rc<dyn Fn()>) -> Lis
         let trigger = trigger.clone();
         connect.connect_clicked(move |btn| {
             btn.set_sensitive(false);
-            btn.set_label(if dev.connected { "Disconnecting…" } else { "Connecting…" });
+            btn.set_label(if dev.connected {
+                "Disconnecting…"
+            } else {
+                "Connecting…"
+            });
             let dev = dev.clone();
             let toast = toast.clone();
             let trigger = trigger.clone();
             glib::spawn_future_local(async move {
                 let d = dev.clone();
                 let res = gio::spawn_blocking(move || {
-                    let verb = if d.connected { "disconnect" } else { "connect" };
-                    btctl_action(&[verb, &d.mac])
+                    if d.connected {
+                        btctl_action(&["disconnect", &d.mac])
+                    } else {
+                        // trusted devices skip service-authorization prompts
+                        let _ = btctl(&["trust", &d.mac]);
+                        btctl_action(&["connect", &d.mac])
+                    }
                 })
                 .await;
                 match res {
@@ -488,11 +650,13 @@ fn build_device_row(dev: &BtDevice, toast: &Toast, trigger: Rc<dyn Fn()>) -> Lis
         });
     }
 
-    ListBoxRow::builder().child(&row).activatable(false).selectable(false).build()
+    ListBoxRow::builder()
+        .child(&row)
+        .activatable(false)
+        .selectable(false)
+        .build()
 }
 
-/// Header card with the Bluetooth switch. The switch is wired up in `build_bt_card`,
-/// which owns the refresh logic.
 fn build_bt_header() -> (Frame, Switch) {
     let frame = Frame::new(None);
     let outer = GtkBox::new(Orientation::Vertical, 5);
@@ -521,17 +685,16 @@ fn build_bt_header() -> (Frame, Switch) {
     header.append(&text_box);
     header.append(&switch);
 
-
     outer.append(&header);
     frame.set_child(Some(&outer));
 
     (frame, switch)
 }
 
-/// Returns the card and a function that reloads its device list.
 fn build_bt_card(toast: &Toast, switch: &Switch) -> (Frame, Rc<dyn Fn()>) {
     let frame = Frame::new(None);
     let outer = GtkBox::new(Orientation::Vertical, 5);
+    outer.set_height_request(350);
 
     let hint = Label::new(Some("Bluetooth is turned off."));
     hint.add_css_class("row-caption");
@@ -591,7 +754,11 @@ fn build_bt_card(toast: &Toast, switch: &Switch) -> (Frame, Rc<dyn Fn()>) {
             glib::spawn_future_local(async move {
                 let Ok((state, devs)) = gio::spawn_blocking(|| {
                     let state = adapter_powered();
-                    let devs = if matches!(state, Ok(true)) { paired_devices() } else { Vec::new() };
+                    let devs = if matches!(state, Ok(true)) {
+                        paired_devices()
+                    } else {
+                        Vec::new()
+                    };
                     (state, devs)
                 })
                 .await
@@ -630,7 +797,13 @@ fn build_bt_card(toast: &Toast, switch: &Switch) -> (Frame, Rc<dyn Fn()>) {
                     empty.add_css_class("row-caption");
                     empty.set_margin_top(10);
                     empty.set_margin_bottom(10);
-                    list.append(&ListBoxRow::builder().child(&empty).activatable(false).selectable(false).build());
+                    list.append(
+                        &ListBoxRow::builder()
+                            .child(&empty)
+                            .activatable(false)
+                            .selectable(false)
+                            .build(),
+                    );
                 }
 
                 for d in &devs {
@@ -657,7 +830,11 @@ fn build_bt_card(toast: &Toast, switch: &Switch) -> (Frame, Rc<dyn Fn()>) {
             let refresh = refresh.clone();
             glib::spawn_future_local(async move {
                 match gio::spawn_blocking(move || set_powered(on)).await {
-                    Ok(Ok(())) => toast.show(if on { "Bluetooth turned on" } else { "Bluetooth turned off" }),
+                    Ok(Ok(())) => toast.show(if on {
+                        "Bluetooth turned on"
+                    } else {
+                        "Bluetooth turned off"
+                    }),
                     Ok(Err(e)) => toast.show(&format!("Failed: {e}")),
                     Err(_) => {}
                 }
@@ -713,14 +890,7 @@ fn build_nearby_row(dev: &Nearby, toast: &Toast, on_paired: Rc<dyn Fn()>) -> Lis
             let on_paired = on_paired.clone();
             glib::spawn_future_local(async move {
                 let mac = dev.mac.clone();
-                let res = gio::spawn_blocking(move || -> Result<(), String> {
-                    btctl_action(&["--timeout", "40", "pair", &mac])?;
-                    // best effort: trust so it reconnects on its own, then connect
-                    let _ = btctl(&["trust", &mac]);
-                    let _ = btctl(&["connect", &mac]);
-                    Ok(())
-                })
-                .await;
+                let res = gio::spawn_blocking(move || pair_device(&mac)).await;
                 match res {
                     Ok(Ok(())) => {
                         toast.show(&format!("Paired with {}", dev.name));
@@ -737,7 +907,11 @@ fn build_nearby_row(dev: &Nearby, toast: &Toast, on_paired: Rc<dyn Fn()>) -> Lis
         });
     }
 
-    ListBoxRow::builder().child(&row).activatable(false).selectable(false).build()
+    ListBoxRow::builder()
+        .child(&row)
+        .activatable(false)
+        .selectable(false)
+        .build()
 }
 
 fn build_add_device_card(toast: &Toast, on_paired: Rc<dyn Fn()>) -> Frame {

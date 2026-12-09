@@ -237,7 +237,145 @@ fn status_is_charging(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// this laptop first, then every wireless mouse / keyboard / pad the kernel exposes
+// ───────────── bluetooth batteries (same source as the Bluetooth page) ─────────────
+//
+// /sys/class/power_supply entries for bluetooth peripherals are often stale or stuck at 0 %
+// (the kernel only knows the last HID report), and headphones don't show up there at all.
+// BlueZ has the real value, so ask it and prefer it.
+
+struct BtBattery {
+    mac: String,
+    name: String,
+    icon: String,
+    level: f64,
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if n.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\x01' | '\x02' | '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn bt_run(args: &[&str]) -> String {
+    Command::new("bluetoothctl")
+        .env("LC_ALL", "C")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| strip_ansi(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+fn bt_field(info: &str, key: &str) -> Option<String> {
+    info.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(key)
+            .and_then(|r| r.strip_prefix(':'))
+            .map(|v| v.trim().to_string())
+    })
+}
+
+/// Finds an `AA:BB:CC:DD:EE:FF` (or dash separated) address anywhere in `s`.
+fn find_mac(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    if b.len() < 17 {
+        return None;
+    }
+    for i in 0..=b.len() - 17 {
+        let ok = b[i..i + 17].iter().enumerate().all(|(j, c)| {
+            if j % 3 == 2 {
+                *c == b':' || *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+        if ok {
+            return Some(s[i..i + 17].replace('-', ":").to_ascii_uppercase());
+        }
+    }
+    None
+}
+
+fn bt_icon(icon: &str, name: &str) -> &'static str {
+    match icon {
+        "audio-headset" => "audio-headset-symbolic",
+        "audio-headphones" => "audio-headphones-symbolic",
+        "audio-card" => "audio-speakers-symbolic",
+        "input-keyboard" => "input-keyboard-symbolic",
+        "input-mouse" => "input-mouse-symbolic",
+        "input-gaming" => "input-gaming-symbolic",
+        "input-tablet" => "input-tablet-symbolic",
+        "phone" => "phone-symbolic",
+        _ => peripheral_icon(name),
+    }
+}
+
+/// Connected bluetooth devices that report a battery level.
+fn load_bt_batteries() -> Vec<BtBattery> {
+    let mut list = bt_run(&["devices", "Connected"]);
+    if !list.lines().any(|l| l.trim().starts_with("Device ")) {
+        // older bluez has no filter argument
+        list = bt_run(&["devices"]);
+    }
+
+    let mut out = Vec::new();
+    for line in list.lines() {
+        let Some(rest) = line.trim().strip_prefix("Device ") else {
+            continue;
+        };
+        let mut it = rest.splitn(2, ' ');
+        let mac = it.next().unwrap_or("").to_string();
+        let fallback = it.next().unwrap_or("").trim().to_string();
+        if mac.is_empty() {
+            continue;
+        }
+
+        let info = bt_run(&["info", &mac]);
+        if bt_field(&info, "Connected").as_deref() != Some("yes") {
+            continue;
+        }
+        // "Battery Percentage: 0x2d (45)"
+        let Some(level) = bt_field(&info, "Battery Percentage").and_then(|b| {
+            let s = b.find('(')? + 1;
+            let e = b.find(')')?;
+            b[s..e].trim().parse::<f64>().ok()
+        }) else {
+            continue;
+        };
+
+        let name = bt_field(&info, "Alias")
+            .or_else(|| bt_field(&info, "Name"))
+            .filter(|n| !n.is_empty())
+            .unwrap_or(fallback);
+
+        out.push(BtBattery {
+            mac: mac.to_ascii_uppercase(),
+            name,
+            icon: bt_field(&info, "Icon").unwrap_or_default(),
+            level: level.clamp(0.0, 100.0),
+        });
+    }
+    out
+}
+
+/// this laptop first, then every wireless mouse / keyboard / pad / headset
 fn load_devices() -> Vec<Device> {
     let mut devices = Vec::new();
 
@@ -249,6 +387,9 @@ fn load_devices() -> Vec<Device> {
             charging: b.charging,
         });
     }
+
+    let bt = load_bt_batteries();
+    let mut used: Vec<String> = Vec::new();
 
     let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/power_supply")
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
@@ -266,18 +407,70 @@ fn load_devices() -> Vec<Device> {
             continue;
         }
 
-        let name = fs::read_to_string(dir.join("model_name"))
+        let model = fs::read_to_string(dir.join("model_name"))
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| dir.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "Unknown device".to_string());
+            .filter(|s| !s.is_empty());
+        let dir_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        // is this a bluetooth device? (hid-AA:BB:..-battery, serial_number or uevent carry the address)
+        let serial = fs::read_to_string(dir.join("serial_number")).unwrap_or_default();
+        let uevent = fs::read_to_string(dir.join("uevent")).unwrap_or_default();
+        let mac = [dir_name.as_str(), serial.as_str(), uevent.as_str()]
+            .iter()
+            .find_map(|s| find_mac(s));
+
+        let bt_match = bt.iter().find(|b| {
+            mac.as_deref() == Some(b.mac.as_str())
+                || model
+                    .as_deref()
+                    .map(|m| m.eq_ignore_ascii_case(&b.name))
+                    .unwrap_or(false)
+        });
+
+        let name = model
+            .clone()
+            .or_else(|| bt_match.map(|b| b.name.clone()))
+            .unwrap_or_else(|| {
+                if dir_name.is_empty() {
+                    "Unknown device".to_string()
+                } else {
+                    dir_name.clone()
+                }
+            });
+
+        // BlueZ's value wins; sysfs is only the fallback
+        let level = match bt_match {
+            Some(b) => {
+                used.push(b.mac.clone());
+                Some(b.level)
+            }
+            None => read_num(&dir, "capacity").map(|c| c.clamp(0.0, 100.0)),
+        };
 
         devices.push(Device {
-            icon: peripheral_icon(&name),
-            level: read_num(&dir, "capacity").map(|c| c.clamp(0.0, 100.0)),
+            icon: bt_match
+                .map(|b| bt_icon(&b.icon, &name))
+                .unwrap_or_else(|| peripheral_icon(&name)),
+            level,
             charging: status_is_charging(&dir),
             name,
+        });
+    }
+
+    // bluetooth devices the kernel doesn't expose at all (most headphones / earbuds)
+    for b in &bt {
+        if used.contains(&b.mac) {
+            continue;
+        }
+        devices.push(Device {
+            icon: bt_icon(&b.icon, &b.name),
+            level: Some(b.level),
+            charging: false,
+            name: b.name.clone(),
         });
     }
 
@@ -332,7 +525,6 @@ fn build_device_card(d: &Device) -> GtkBox {
     card
 }
 
-/// horizontal strip of device cards; drag with the mouse to scroll it sideways
 fn build_devices_scroller() -> Frame {
     let frame = Frame::new(None);
     let cards_box = GtkBox::builder()
@@ -371,19 +563,35 @@ fn build_devices_scroller() -> Frame {
         scroller.add_controller(drag);
     }
 
+    // load_devices() runs bluetoothctl, so keep it off the GTK thread
+    let busy = Rc::new(Cell::new(false));
     let refresh: Rc<dyn Fn()> = {
         let cards_box = cards_box.clone();
+        let busy = busy.clone();
         Rc::new(move || {
-            while let Some(child) = cards_box.first_child() {
-                cards_box.remove(&child);
+            if busy.get() {
+                return; // previous refresh still running
             }
-            let devices = load_devices();
-            if devices.is_empty() {
-                cards_box.append(&caption("No battery-powered devices found"));
-            }
-            for d in &devices {
-                cards_box.append(&build_device_card(d));
-            }
+            busy.set(true);
+            let cards_box = cards_box.clone();
+            let busy = busy.clone();
+            glib::spawn_future_local(async move {
+                let res = gio::spawn_blocking(load_devices).await;
+                busy.set(false);
+                let Ok(devices) = res else {
+                    return;
+                };
+
+                while let Some(child) = cards_box.first_child() {
+                    cards_box.remove(&child);
+                }
+                if devices.is_empty() {
+                    cards_box.append(&caption("No battery-powered devices found"));
+                }
+                for d in &devices {
+                    cards_box.append(&build_device_card(d));
+                }
+            });
         })
     };
 
@@ -728,7 +936,6 @@ fn build_limit_card(toast: &Toast) -> Frame {
         let applied = applied.clone();
         let set_value = set_value.clone();
         Rc::new(move || {
-            // health line
             let hp = load_battery().ok().and_then(|b| b.health);
             health.set(hp);
             legend.set_text(&match hp {
@@ -736,7 +943,6 @@ fn build_limit_card(toast: &Toast) -> Frame {
                 None => "Battery health isn't reported by this device".to_string(),
             });
 
-            // pick up a limit changed elsewhere, unless there's a pending choice
             if (selected.get() - applied.get()).abs() < 0.5 {
                 if let Some(cur) = bat_dir.as_deref().and_then(current_limit) {
                     applied.set(cur);

@@ -42,7 +42,11 @@ impl Toast {
         revealer.set_can_target(false);
         revealer.set_child(Some(&bubble));
 
-        Self { revealer, label, generation: Rc::new(RefCell::new(0)) }
+        Self {
+            revealer,
+            label,
+            generation: Rc::new(RefCell::new(0)),
+        }
     }
 
     fn show(&self, text: &str) {
@@ -74,19 +78,34 @@ enum Kind {
 
 impl Kind {
     fn list_arg(self) -> &'static str {
-        match self { Kind::Output => "sinks", Kind::Input => "sources" }
+        match self {
+            Kind::Output => "sinks",
+            Kind::Input => "sources",
+        }
     }
     fn volume_cmd(self) -> &'static str {
-        match self { Kind::Output => "set-sink-volume", Kind::Input => "set-source-volume" }
+        match self {
+            Kind::Output => "set-sink-volume",
+            Kind::Input => "set-source-volume",
+        }
     }
     fn mute_cmd(self) -> &'static str {
-        match self { Kind::Output => "set-sink-mute", Kind::Input => "set-source-mute" }
+        match self {
+            Kind::Output => "set-sink-mute",
+            Kind::Input => "set-source-mute",
+        }
     }
     fn set_default_cmd(self) -> &'static str {
-        match self { Kind::Output => "set-default-sink", Kind::Input => "set-default-source" }
+        match self {
+            Kind::Output => "set-default-sink",
+            Kind::Input => "set-default-source",
+        }
     }
     fn get_default_cmd(self) -> &'static str {
-        match self { Kind::Output => "get-default-sink", Kind::Input => "get-default-source" }
+        match self {
+            Kind::Output => "get-default-sink",
+            Kind::Input => "get-default-source",
+        }
     }
     fn icon(self, muted: bool) -> &'static str {
         match (self, muted) {
@@ -97,7 +116,10 @@ impl Kind {
         }
     }
     fn title(self) -> &'static str {
-        match self { Kind::Output => "Output Devices", Kind::Input => "Input Devices" }
+        match self {
+            Kind::Output => "Output Devices",
+            Kind::Input => "Input Devices",
+        }
     }
     fn subtitle(self) -> &'static str {
         match self {
@@ -151,7 +173,12 @@ fn list_devices(kind: Kind) -> Vec<Dev> {
     for line in out.lines() {
         let line = line.trim();
         if line.starts_with("Sink #") || line.starts_with("Source #") {
-            devs.push(Dev { name: String::new(), desc: String::new(), volume: 0, muted: false });
+            devs.push(Dev {
+                name: String::new(),
+                desc: String::new(),
+                volume: 0,
+                muted: false,
+            });
         } else if let Some(d) = devs.last_mut() {
             if let Some(v) = line.strip_prefix("Name:") {
                 d.name = v.trim().to_string();
@@ -171,7 +198,10 @@ fn list_devices(kind: Kind) -> Vec<Dev> {
 }
 
 fn default_device(kind: Kind) -> String {
-    pactl(&[kind.get_default_cmd()]).unwrap_or_default().trim().to_string()
+    pactl(&[kind.get_default_cmd()])
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn combined_state() -> CombinedState {
@@ -184,8 +214,14 @@ fn combined_state() -> CombinedState {
         let args = parts.next().unwrap_or("");
         if name == "module-combine-sink" && args.contains(COMBINED_NAME) {
             st.module_ids.push(id.to_string());
-            if let Some(list) = args.split_whitespace().find_map(|t| t.strip_prefix("slaves=")) {
-                st.slaves = list.split(',').map(|s| s.trim_matches('\'').to_string()).collect();
+            if let Some(list) = args
+                .split_whitespace()
+                .find_map(|t| t.strip_prefix("slaves="))
+            {
+                st.slaves = list
+                    .split(',')
+                    .map(|s| s.trim_matches('\'').to_string())
+                    .collect();
             }
         }
     }
@@ -202,7 +238,14 @@ fn load_combined(slaves: &[String]) -> Result<(), String> {
     let slaves_arg = format!("slaves={}", slaves.join(","));
     let name_arg = format!("sink_name={COMBINED_NAME}");
     let props_arg = format!("sink_properties=device.description='{COMBINED_DESC}'");
-    pactl(&["load-module", "module-combine-sink", &name_arg, &slaves_arg, &props_arg]).map(|_| ())
+    pactl(&[
+        "load-module",
+        "module-combine-sink",
+        &name_arg,
+        &slaves_arg,
+        &props_arg,
+    ])
+    .map(|_| ())
 }
 
 // ───────────────────────────── device card ─────────────────────────────
@@ -219,9 +262,6 @@ fn style_mute(btn: &ToggleButton, icon: &Image, lbl: &Label, kind: Kind, muted: 
     }
 }
 
-/// Card with the device names on top and a slider + mute / default buttons below.
-/// The slider always edits whichever device is selected in the list.
-/// Returns the card and a function that re-reads everything from pactl.
 fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
     let frame = Frame::new(None);
     let outer = GtkBox::new(Orientation::Vertical, 5);
@@ -254,7 +294,6 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
     status.set_halign(Align::Start);
     status.set_visible(false);
 
-    // slider + buttons
     let controls = GtkBox::new(Orientation::Horizontal, 12);
     controls.set_margin_start(20);
     controls.set_margin_end(20);
@@ -324,7 +363,9 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
         let default_btn = default_btn.clone();
         let controls = controls.clone();
         Rc::new(move || {
-            let current = selected.get().and_then(|i| devices.borrow().get(i).cloned());
+            let current = selected
+                .get()
+                .and_then(|i| devices.borrow().get(i).cloned());
             let Some(d) = current else {
                 controls.set_sensitive(false);
                 return;
@@ -352,7 +393,9 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
         Rc::new(move || {
             updating.set(true);
 
-            let prev_name = selected.get().and_then(|i| devices.borrow().get(i).map(|d| d.name.clone()));
+            let prev_name = selected
+                .get()
+                .and_then(|i| devices.borrow().get(i).map(|d| d.name.clone()));
 
             while let Some(r) = list.first_child() {
                 list.remove(&r);
@@ -362,11 +405,18 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
             let def = default_device(kind);
 
             if devs.is_empty() {
-                let empty = Label::new(Some("No devices found (is PipeWire / PulseAudio running?)"));
+                let empty =
+                    Label::new(Some("No devices found (is PipeWire / PulseAudio running?)"));
                 empty.add_css_class("row-caption");
                 empty.set_margin_top(10);
                 empty.set_margin_bottom(10);
-                list.append(&ListBoxRow::builder().child(&empty).activatable(false).selectable(false).build());
+                list.append(
+                    &ListBoxRow::builder()
+                        .child(&empty)
+                        .activatable(false)
+                        .selectable(false)
+                        .build(),
+                );
             }
 
             for d in &devs {
@@ -500,7 +550,10 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
         let toast = toast.clone();
         let refresh = refresh.clone();
         default_btn.connect_clicked(move |_| {
-            let Some(name) = selected.get().and_then(|i| devices.borrow().get(i).map(|d| d.name.clone())) else {
+            let Some(name) = selected
+                .get()
+                .and_then(|i| devices.borrow().get(i).map(|d| d.name.clone()))
+            else {
                 return;
             };
             match pactl(&[kind.set_default_cmd(), &name]) {
@@ -510,7 +563,11 @@ fn build_device_card(kind: Kind, toast: &Toast) -> (Frame, Rc<dyn Fn()>) {
                         unload_combined(&combined_state());
                         let _ = pactl(&[kind.set_default_cmd(), &name]);
                     }
-                    toast.show(if kind == Kind::Output { "Default output changed" } else { "Default input changed" });
+                    toast.show(if kind == Kind::Output {
+                        "Default output changed"
+                    } else {
+                        "Default input changed"
+                    });
                 }
                 Err(e) => toast.show(&format!("Failed: {e}")),
             }
@@ -561,7 +618,11 @@ fn build_combined_card(toast: &Toast, on_applied: Rc<dyn Fn()>) -> Frame {
             }
 
             for d in devs {
-                let label = if d.desc.is_empty() { d.name.clone() } else { d.desc.clone() };
+                let label = if d.desc.is_empty() {
+                    d.name.clone()
+                } else {
+                    d.desc.clone()
+                };
                 let c = CheckButton::with_label(&label);
                 c.set_active(st.slaves.contains(&d.name));
                 checks_box.append(&c);
@@ -648,7 +709,7 @@ pub fn build_sound_page() -> Overlay {
     infoicon.set_css_classes(&["card-icons"]);
 
     let title = Label::new(Some("Sound and Audio Settings"));
-    title.add_css_class("shortcut-title"); 
+    title.add_css_class("shortcut-title");
     title.set_halign(Align::Center);
 
     let subtitle = Label::new(Some("Configure your audio devices."));

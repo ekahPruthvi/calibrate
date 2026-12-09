@@ -873,13 +873,6 @@ scale trough {
 /* The filled/highlighted portion of the track (left/top of the thumb) */
 scale trough highlight {
     background: linear-gradient(#fff2, #0001),  #8fff72;
-    box-shadow:
-        1px 1px 2px -1px #fff inset,
-        0 2px 1px #00000010,
-        0 4px 2px #00000010,
-        0 8px 4px #00000010,
-        0 16px 8px #00000010,
-        0 32px 16px #00000010;
     border-radius: 20px;
 }
 
