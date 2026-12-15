@@ -4,6 +4,7 @@ use gtk4::{
     Frame, Label, Orientation, ScrolledWindow, Stack, StackSwitcher, gdk, gdk_pixbuf::Pixbuf, gio,
     glib,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::{path::PathBuf, rc::Rc};
 
@@ -46,14 +47,46 @@ pub fn get_monitors() -> Vec<(String, String)> {
     return out;
 }
 
-fn build_round_wallpaper(path: &str, radius: f64) -> DrawingArea {
+thread_local! {
+    static THUMB_CACHE: RefCell<HashMap<(PathBuf, Option<std::time::SystemTime>, i32, i32), Pixbuf>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Loads a wallpaper thumbnail at a small size, cached by path + mtime.
+/// This avoids decoding full-resolution images again and again.
+fn load_thumb_scaled(path: &str, w: i32, h: i32) -> Option<Pixbuf> {
+    let p = PathBuf::from(path);
+    let mtime = fs::metadata(&p).and_then(|m| m.modified()).ok();
+    let key = (p.clone(), mtime, w, h);
+
+    let cached = THUMB_CACHE.with(|c| c.borrow().get(&key).cloned());
+    if let Some(pb) = cached {
+        return Some(pb);
+    }
+
+    let pb = Pixbuf::from_file_at_scale(&p, w, h, true).ok()?;
+    THUMB_CACHE.with(|c| {
+        c.borrow_mut().insert(key, pb.clone());
+    });
+    Some(pb)
+}
+
+fn invalidate_thumb_cache(path: &str) {
+    let p = PathBuf::from(path);
+    THUMB_CACHE.with(|c| {
+        c.borrow_mut().retain(|(k, _, _, _), _| k != &p);
+    });
+}
+
+fn build_round_wallpaper(path: &str, radius: f64, width: i32, height: i32) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_hexpand(true);
     area.set_vexpand(true);
-    area.set_content_width(150);
-    area.set_content_height(84);
+    area.set_content_width(width);
+    area.set_content_height(height);
 
-    let pixbuf = Pixbuf::from_file(path).ok();
+    // Decode at 2x the display size for sharp thumbnails without full-res decode.
+    let pixbuf = load_thumb_scaled(path, width * 2, height * 2);
     let cache: RefCell<Option<((i32, i32), Pixbuf)>> = RefCell::new(None);
 
     area.set_draw_func(move |_, cr, w, h| {
@@ -106,17 +139,13 @@ fn refresh_wall_gallery(
     let old_gallery = gallery_holder.borrow().clone();
     wallbox.remove(&old_gallery);
 
-    let new_gallery = build_wall_gallery(monwalls, wallbox, gallery_holder);
+    let new_gallery = build_wall_gallery(monwalls);
     wallbox.append(&new_gallery);
 
     *gallery_holder.borrow_mut() = new_gallery;
 }
 
-fn build_wall_gallery(
-    monwalls: &Stack,
-    wallbox: &GtkBox,
-    gallery_holder: &Rc<RefCell<ScrolledWindow>>,
-) -> ScrolledWindow {
+fn build_wall_gallery(monwalls: &Stack) -> ScrolledWindow {
     let scroller = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Automatic)
         .vscrollbar_policy(gtk4::PolicyType::Never)
@@ -174,9 +203,7 @@ fn build_wall_gallery(
             continue;
         };
 
-        let thumb = build_round_wallpaper(path_str, 10.0);
-        thumb.set_content_width(200);
-        thumb.set_content_height(120);
+        let thumb = build_round_wallpaper(path_str, 10.0, 200, 120);
         thumb.set_hexpand(false);
         thumb.set_vexpand(false);
 
@@ -215,7 +242,7 @@ fn build_wall_gallery(
                         visible_box.set_margin_end(10);
                         visible_box.set_margin_start(10);
                         visible_box.set_margin_top(10);
-                        let wallrnimg = build_round_wallpaper(&path_owned, 20.0);
+                        let wallrnimg = build_round_wallpaper(&path_owned, 20.0, 300, 200);
                         wallrnimg.set_tooltip_text(Some(&path_owned));
                         visible_box.append(&wallrnimg);
                     }
@@ -240,17 +267,19 @@ fn build_wall_gallery(
         {
             let popover = popover.clone();
             let path_owned = path_owned.clone();
-            let wallbox = wallbox.clone();
-            let monwalls = monwalls.clone();
-            let gallery_holder = gallery_holder.clone();
+            let row_handle = row.clone();
+            let btn_handle = btn.clone();
             delete_item.connect_clicked(move |_| {
                 popover.popdown();
                 if let Err(e) = fs::remove_file(&path_owned) {
                     eprintln!("[calibrate] failed to delete wallpaper {}: {e}", path_owned);
                 } else {
                     println!("[calibrate] deleted wallpaper {}", path_owned);
+                    invalidate_thumb_cache(&path_owned);
+                    // Remove only this tile; rebuilding the whole gallery is slow.
+                    popover.unparent();
+                    row_handle.remove(&btn_handle);
                 }
-                refresh_wall_gallery(&wallbox, &monwalls, &gallery_holder);
             });
         }
 
@@ -343,46 +372,39 @@ fn get_cursor_themes() -> Vec<String> {
     themes.into_iter().collect()
 }
 
+/// Opens the GNOME interface settings directly over Gio instead of spawning
+/// a `gsettings` process for every read or write.
+fn interface_settings() -> Option<gio::Settings> {
+    let has_schema = gio::SettingsSchemaSource::default()
+        .and_then(|s| s.lookup("org.gnome.desktop.interface", true))
+        .is_some();
+    if !has_schema {
+        return None;
+    }
+    Some(gio::Settings::new("org.gnome.desktop.interface"))
+}
+
 fn get_current_cursor_theme() -> String {
-    std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "cursor-theme"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().trim_matches('\'').to_string())
+    interface_settings()
+        .map(|s| s.string("cursor-theme").to_string())
         .unwrap_or_else(|| "Adwaita".to_string())
 }
 
 fn set_cursor_theme(name: &str) {
-    if let Err(e) = std::process::Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.interface", "cursor-theme", name])
-        .spawn()
-    {
-        eprintln!("[calibrate] failed to set cursor theme: {e}");
+    if let Some(s) = interface_settings() {
+        let _ = s.set_string("cursor-theme", name);
     }
 }
 
 fn get_current_cursor_size() -> u32 {
-    std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "cursor-size"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<u32>().ok())
+    interface_settings()
+        .map(|s| s.int("cursor-size").max(0) as u32)
         .unwrap_or(24)
 }
 
 fn set_cursor_size(size: u32) {
-    if let Err(e) = std::process::Command::new("gsettings")
-        .args([
-            "set",
-            "org.gnome.desktop.interface",
-            "cursor-size",
-            &size.to_string(),
-        ])
-        .spawn()
-    {
-        eprintln!("[calibrate] failed to set cursor size: {e}");
+    if let Some(s) = interface_settings() {
+        let _ = s.set_int("cursor-size", size as i32);
     }
 }
 
@@ -687,7 +709,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
                 std::env::var("HOME").unwrap_or_default(),
                 wallpaper
             );
-            let wallrnimg = build_round_wallpaper(&path, 20.0);
+            let wallrnimg = build_round_wallpaper(&path, 20.0, 300, 200);
             wallrnimg.set_tooltip_text(Some(&wallpaper));
             wallrnpreview.append(&wallrnimg);
         }
@@ -725,7 +747,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
 
     let parent = window.clone();
     let gallery_holder: Rc<RefCell<ScrolledWindow>> = Rc::new(RefCell::new(ScrolledWindow::new()));
-    let initial_gallery = build_wall_gallery(&monwalls, &wallbox, &gallery_holder);
+    let initial_gallery = build_wall_gallery(&monwalls);
     *gallery_holder.borrow_mut() = initial_gallery;
 
     let wallbox_for_add = wallbox.clone();
@@ -935,11 +957,8 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
     lightthemeghostbtn.set_cursor_from_name(Some("pointer"));
     darkthemeghostbtn.set_cursor_from_name(Some("pointer"));
 
-    let current_scheme = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let current_scheme = interface_settings()
+        .map(|s| s.string("color-scheme").to_string())
         .unwrap_or_default();
 
     if current_scheme.contains("prefer-dark") {
@@ -950,11 +969,8 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
 
     fn set_color_scheme(dark: bool) {
         let value = if dark { "prefer-dark" } else { "prefer-light" };
-        if let Err(e) = std::process::Command::new("gsettings")
-            .args(["set", "org.gnome.desktop.interface", "color-scheme", value])
-            .spawn()
-        {
-            eprintln!("[calibrate] failed to run gsettings: {e}");
+        if let Some(s) = interface_settings() {
+            let _ = s.set_string("color-scheme", value);
         }
     }
 

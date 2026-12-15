@@ -1,6 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, DrawingArea, Grid, Label, Orientation, ScrolledWindow, gdk_pixbuf::Pixbuf,
+    glib,
 };
 use std::fs;
 use std::io::Read;
@@ -328,7 +329,7 @@ fn read_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "unknown".to_string())
 }
 
-fn build_storage_card() -> GtkBox {
+fn build_storage_card(partitions: Vec<PartitionInfo>) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 10);
     card.add_css_class("shortcut-card");
     card.add_css_class("detail-card");
@@ -345,8 +346,6 @@ fn build_storage_card() -> GtkBox {
     title.set_margin_bottom(20);
     card.append(&storageicon);
     card.append(&title);
-
-    let partitions = read_partitions();
 
     if partitions.is_empty() {
         let empty = Label::new(Some("No partition data available"));
@@ -395,7 +394,7 @@ fn build_storage_card() -> GtkBox {
     card
 }
 
-fn build_versions_card() -> GtkBox {
+fn build_versions_card(versions: Vec<(String, String)>) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 10);
     card.add_css_class("shortcut-card");
     card.set_hexpand(true);
@@ -414,8 +413,6 @@ fn build_versions_card() -> GtkBox {
     title.set_halign(Align::Start);
     title.set_margin_bottom(20);
     card.append(&title);
-
-    let versions = read_module_versions();
 
     if versions.is_empty() {
         let empty = Label::new(Some("No module versions found"));
@@ -518,7 +515,7 @@ fn build_versions_card() -> GtkBox {
     card
 }
 
-fn build_device_card(username: &str) -> GtkBox {
+fn build_device_card(rows: &[(&str, String)]) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 10);
     card.add_css_class("shortcut-card");
     card.add_css_class("detail-card");
@@ -535,17 +532,6 @@ fn build_device_card(username: &str) -> GtkBox {
     title.set_halign(Align::Start);
     title.set_margin_bottom(20);
     card.append(&title);
-
-    let rows: [(&str, String); 8] = [
-        ("User", username.to_string()),
-        ("Hostname", read_hostname()),
-        ("OS", read_os_pretty_name()),
-        ("Kernel", read_kernel_version()),
-        ("CPU", read_cpu_model()),
-        ("GPU", read_gpu_info()),
-        ("Memory", read_memory_info()),
-        ("Shell", read_shell()),
-    ];
 
     let grid = Grid::builder().row_spacing(8).column_spacing(24).build();
 
@@ -575,6 +561,10 @@ fn build_round_user_icon(pixbuf: Pixbuf, size: i32) -> DrawingArea {
     icon.set_content_width(size);
     icon.set_content_height(size);
 
+    let pixbuf = pixbuf
+        .scale_simple(size, size, gtk4::gdk_pixbuf::InterpType::Bilinear)
+        .unwrap_or(pixbuf);
+
     icon.set_draw_func(move |_, cr, w, h| {
         let w = w as f64;
         let h = h as f64;
@@ -585,10 +575,7 @@ fn build_round_user_icon(pixbuf: Pixbuf, size: i32) -> DrawingArea {
         cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
         cr.clip();
 
-        let pb = pixbuf
-            .scale_simple(w as i32, h as i32, gtk4::gdk_pixbuf::InterpType::Bilinear)
-            .unwrap();
-        cr.set_source_pixbuf(&pb, 0.0, 0.0);
+        cr.set_source_pixbuf(&pixbuf, 0.0, 0.0);
         cr.paint().unwrap();
 
         let shine = gtk4::cairo::LinearGradient::new(cx * 0.35, cy * 0.10, cx * 0.80, cy * 0.75);
@@ -629,8 +616,9 @@ pub fn build_home_page() -> ScrolledWindow {
     let content = GtkBox::new(Orientation::Vertical, 20);
 
     let final_path = String::from("/usr/share/octobacillus/usericon.png");
-    let pixbuf = Pixbuf::from_file(&final_path).unwrap();
-    let usricon = build_round_user_icon(pixbuf.clone(), 40);
+    let usricon = Pixbuf::from_file(&final_path)
+        .ok()
+        .map(|pb| build_round_user_icon(pb, 40));
 
     let usrname = match std::fs::read_to_string("/usr/share/octobacillus/user.octo") {
         Ok(content) => content,
@@ -655,7 +643,14 @@ pub fn build_home_page() -> ScrolledWindow {
         .halign(Align::Start)
         .build();
 
-    usrbox.append(&usricon);
+    match usricon {
+        Some(icon) => usrbox.append(&icon),
+        None => {
+            let fallback = gtk4::Image::from_icon_name("avatar-default-symbolic");
+            fallback.set_pixel_size(40);
+            usrbox.append(&fallback);
+        }
+    }
     usrbox.append(
         &Label::builder()
             .label(&name)
@@ -666,14 +661,64 @@ pub fn build_home_page() -> ScrolledWindow {
     );
 
     let cards_box = GtkBox::new(Orientation::Vertical, 15);
-    cards_box.append(&build_storage_card());
-    cards_box.append(&build_versions_card());
-    cards_box.append(&build_device_card(&name));
+    let storage_slot = GtkBox::new(Orientation::Vertical, 0);
+    let versions_slot = GtkBox::new(Orientation::Vertical, 0);
+    let device_slot = GtkBox::new(Orientation::Vertical, 0);
+    cards_box.append(&storage_slot);
+    cards_box.append(&versions_slot);
+    cards_box.append(&device_slot);
 
     content.append(&usrbox);
     content.append(&cards_box);
 
+    // Collect the slow data (df, module versions, uname, lspci) off the UI
+    // thread so the window opens at once and the cards fill in when ready.
+    let (tx, rx) = std::sync::mpsc::channel::<HomeData>();
+    let name_for_thread = name.clone();
+    thread::spawn(move || {
+        let partitions = read_partitions();
+        let versions = read_module_versions();
+        let device: Vec<(&'static str, String)> = vec![
+            ("User", name_for_thread.clone()),
+            ("Hostname", read_hostname()),
+            ("OS", read_os_pretty_name()),
+            ("Kernel", read_kernel_version()),
+            ("CPU", read_cpu_model()),
+            ("GPU", read_gpu_info()),
+            ("Memory", read_memory_info()),
+            ("Shell", read_shell()),
+        ];
+        let _ = tx.send(HomeData {
+            partitions,
+            versions,
+            device,
+        });
+    });
+
+    glib::timeout_add_local(Duration::from_millis(20), move || {
+        let data = match rx.try_recv() {
+            Ok(d) => d,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
+        };
+        for child in [&storage_slot, &versions_slot, &device_slot] {
+            while let Some(c) = child.first_child() {
+                child.remove(&c);
+            }
+        }
+        storage_slot.append(&build_storage_card(data.partitions));
+        versions_slot.append(&build_versions_card(data.versions));
+        device_slot.append(&build_device_card(&data.device));
+        glib::ControlFlow::Break
+    });
+
     page_scroller(&content)
+}
+
+struct HomeData {
+    partitions: Vec<PartitionInfo>,
+    versions: Vec<(String, String)>,
+    device: Vec<(&'static str, String)>,
 }
 
 pub fn page_scroller(content: &GtkBox) -> ScrolledWindow {

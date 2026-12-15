@@ -678,14 +678,8 @@ flowbox flowboxchild {
 }
 
 .popoverd {
-    padding: 2px;
-    border: 2px solid transparent;
-    background-image:
-        linear-gradient(rgb(6, 6, 6), rgb(6, 6, 6)),
-        linear-gradient(0deg, rgb(9, 9, 9), rgba(61, 61, 61, 0.686));
-    background-origin: border-box;
-    background-clip: padding-box, border-box;
-    border-radius: 15px;
+    all: unset;
+    background-color: transparent;
     transition: all 0.5s ease;
 }
 

@@ -430,30 +430,36 @@ fn collect_labels(root: &gtk4::Widget, out: &mut Vec<Label>) {
     }
 }
 
-/// Walks every page and keeps the labels that are titles or subtitles.
-/// The label widget is stored (not its text), so text that changes later is searched as-is.
-fn build_search_index(stack: &Stack) -> Vec<SearchHit> {
-    let mut hits = Vec::new();
-    for item in MENU_ITEMS {
-        let Some(page) = stack.child_by_name(item.id) else { continue };
-        let mut labels = Vec::new();
-        collect_labels(&page, &mut labels);
+/// Adds the labels of one page to the search index. Pages are built on demand,
+/// so this runs each time a page is created.
+fn index_page(index: &Rc<RefCell<Vec<SearchHit>>>, page_id: &'static str, page: &gtk4::Widget) {
+    let Some(item) = MENU_ITEMS.iter().find(|i| i.id == page_id) else {
+        return;
+    };
 
-        // sound / network build their rows with `labeled_row` (row-label + row-caption)
-        let rows_too = matches!(item.id, "sound" | "net" | "blue");
-        for l in labels {
-            let is_title = l.has_css_class("frame-title")
-                || l.has_css_class("frame-subtitle")
-                || l.has_css_class("setting-title")
-                || l.has_css_class("shortcut-title")
-                || l.has_css_class("shortcut-desc")
-                || (rows_too && (l.has_css_class("row-label") || l.has_css_class("row-caption")));
-            if is_title && !l.text().trim().is_empty() {
-                hits.push(SearchHit { page: item.id, page_title: item.title, label: l });
-            }
+    let mut labels = Vec::new();
+    collect_labels(page, &mut labels);
+
+    // sound / network build their rows with `labeled_row` (row-label + row-caption)
+    let rows_too = matches!(page_id, "sound" | "net" | "blue");
+    let mut hits = Vec::new();
+    for l in labels {
+        let is_title = l.has_css_class("frame-title")
+            || l.has_css_class("frame-subtitle")
+            || l.has_css_class("setting-title")
+            || l.has_css_class("shortcut-title")
+            || l.has_css_class("shortcut-desc")
+            || (rows_too && (l.has_css_class("row-label") || l.has_css_class("row-caption")));
+        if is_title && !l.text().trim().is_empty() {
+            hits.push(SearchHit {
+                page: item.id,
+                page_title: item.title,
+                label: l,
+            });
         }
     }
-    hits
+
+    index.borrow_mut().extend(hits);
 }
 
 /// Briefly highlights `label` and scrolls its page so it is visible.
@@ -499,7 +505,11 @@ fn scroll_to_label(label: Label, tries: u8) {
     });
 }
 
-fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
+fn build_right_panel(
+    stack: &Stack,
+    index: Rc<RefCell<Vec<SearchHit>>>,
+    ensure_all_pages: Rc<dyn Fn()>,
+) -> (GtkBox, ListBox) {
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("right-panel");
     panel.set_size_request(220, -1);
@@ -550,7 +560,6 @@ fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
         .build();
 
     // ── search results (shown instead of the menu while there is a query) ──
-    let index = Rc::new(build_search_index(stack));
     // row index -> (page id, label to scroll to)
     let targets: Rc<RefCell<Vec<Option<(&'static str, Option<Label>)>>>> =
         Rc::new(RefCell::new(Vec::new()));
@@ -591,6 +600,7 @@ fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
         let list_scroller = list_scroller.clone();
         let index = index.clone();
         let targets = targets.clone();
+        let ensure_all_pages = ensure_all_pages.clone();
         Rc::new(move |query: &str| {
             let q = query.trim().to_lowercase();
             list_scroller.set_visible(q.is_empty());
@@ -605,6 +615,9 @@ fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
                 return;
             }
 
+            // Make sure every page is built and indexed before searching.
+            ensure_all_pages();
+
             // page names first
             for item in MENU_ITEMS {
                 if item.title.to_lowercase().contains(&q) {
@@ -614,7 +627,7 @@ fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
             }
             // then every matching title / subtitle
             let mut seen: Vec<(&str, String)> = Vec::new();
-            for hit in index.iter() {
+            for hit in index.borrow().iter() {
                 let text = hit.label.text().to_string();
                 if !text.to_lowercase().contains(&q) {
                     continue;
@@ -676,6 +689,41 @@ fn build_right_panel(stack: &Stack) -> (GtkBox, ListBox) {
     (panel, list)
 }
 
+/// Builds one page. Called the first time a page is opened, so the app can
+/// open the window without waiting for every page's data and subprocesses.
+fn build_page_by_id(
+    id: &str,
+    stack: &Stack,
+    window: &ApplicationWindow,
+    username: &str,
+) -> gtk4::Widget {
+    match id {
+        "home" => home::build_home_page().upcast(),
+        "appearance" => appearence::build_appearance_page(window).upcast(),
+        "shellset" => {
+            let stack_help = stack.clone();
+            let stack_apps = stack.clone();
+            shellsettings::build_shell_page(
+                move || stack_help.set_visible_child_name("help"),
+                move || stack_apps.set_visible_child_name("apps"),
+            )
+            .upcast()
+        }
+        "display" => display::build_display_page().upcast(),
+        "sound" => sound::build_sound_page().upcast(),
+        "net" => network::build_net_page().upcast(),
+        "blue" => bluetooth::build_bt_page().upcast(),
+        "Storage" => storage::build_storage_page().upcast(),
+        "bat" => battery::build_battery_page().upcast(),
+        "shortcuts" => build_placeholder_page("Shortcuts", "Keyboard shortcut settings are coming soon.").upcast(),
+        "pills" => build_placeholder_page("Pills", "This section is not yet defined.").upcast(),
+        "apps" => build_placeholder_page("Applications", "Application settings are coming soon.").upcast(),
+        "help" => build_help_page().upcast(),
+        "abt" => build_about_page(username).upcast(),
+        _ => build_placeholder_page("Settings", "This section is not available.").upcast(),
+    }
+}
+
 fn build_ui(app: &Application, initial_tab: Option<String>) {
     load_css();
 
@@ -695,56 +743,63 @@ fn build_ui(app: &Application, initial_tab: Option<String>) {
     stack.set_transition_type(gtk4::StackTransitionType::SlideUpDown);
     stack.set_transition_duration(300);
 
-    let home_page = home::build_home_page();
-    stack.add_titled(&home_page, Some("home"), "Home");
-
-    let appearance_page = appearence::build_appearance_page(&window);
-    stack.add_titled(&appearance_page, Some("appearance"), "Appearance");
-
-    let stack_help = stack.clone();
-    let stack_apps = stack.clone();
-    let shellset_page = shellsettings::build_shell_page(
-        move || stack_help.set_visible_child_name("help"),
-        move || stack_apps.set_visible_child_name("apps"),
-    );
-    stack.add_titled(&shellset_page, Some("shellset"), "Shell");
-
-    let display_page = display::build_display_page();
-    stack.add_titled(&display_page, Some("display"), "Display");
-
-    let sound_page = sound::build_sound_page();
-    stack.add_titled(&sound_page, Some("sound"), "Sound");
-
-    let network_page = network::build_net_page();
-    stack.add_titled(&network_page, Some("net"), "Network");
-
-    let blue_page = bluetooth::build_bt_page();
-    stack.add_titled(&blue_page, Some("blue"), "Bluetooth");
-
-    let storage_page = storage::build_storage_page();
-    stack.add_titled(&storage_page, Some("Storage"), "Storage");
-
-    let battery_page = battery::build_battery_page();
-    stack.add_titled(&battery_page, Some("bat"), "Battery");
-
-    let shortcuts_page = build_placeholder_page("Shortcuts", "Keyboard shortcut settings are coming soon.");
-    stack.add_titled(&shortcuts_page, Some("shortcuts"), "Shortcuts");
-
-    let pills_page = build_placeholder_page("Pills", "This section is not yet defined.");
-    stack.add_titled(&pills_page, Some("pills"), "Pills");
-
-    let apps_page = build_placeholder_page("Applications", "Application settings are coming soon.");
-    stack.add_titled(&apps_page, Some("apps"), "Applications");
-
-    let help_page = build_help_page();
-    stack.add_titled(&help_page, Some("help"), "Help");
-
-    let about_page = build_about_page(&username);
-    stack.add_titled(&about_page, Some("abt"), "About");
+    // Every tab gets an empty container now. The real page is put into its
+    // container the first time it is shown or when it is built in the
+    // background, so slow pages do not hold up startup.
+    for item in MENU_ITEMS {
+        let holder = GtkBox::new(Orientation::Vertical, 0);
+        holder.set_hexpand(true);
+        holder.set_vexpand(true);
+        stack.add_titled(&holder, Some(item.id), item.title);
+    }
 
     let (header, title_lbl, subtitle_lbl) = build_page_header();
 
-    let (right_panel, menu_list) = build_right_panel(&stack);
+    let search_index: Rc<RefCell<Vec<SearchHit>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let built_pages: Rc<RefCell<std::collections::HashSet<&'static str>>> =
+        Rc::new(RefCell::new(std::collections::HashSet::new()));
+
+    // Builds one page into its container if it is not built yet. Does not
+    // change the visible tab, so it is safe to call from the background or
+    // from search.
+    let build_page: Rc<dyn Fn(&'static str)> = {
+        let stack = stack.clone();
+        let window = window.clone();
+        let username = username.clone();
+        let search_index = search_index.clone();
+        let built_pages = built_pages.clone();
+        Rc::new(move |page_id: &'static str| {
+            if built_pages.borrow().contains(&page_id) {
+                return;
+            }
+            let Some(holder) = stack.child_by_name(page_id).and_downcast::<GtkBox>() else {
+                return;
+            };
+            built_pages.borrow_mut().insert(page_id);
+            while let Some(c) = holder.first_child() {
+                holder.remove(&c);
+            }
+            let page = build_page_by_id(page_id, &stack, &window, &username);
+            holder.append(&page);
+            index_page(&search_index, page_id, &page);
+        })
+    };
+
+    let ensure_all_pages: Rc<dyn Fn()> = {
+        let build_page = build_page.clone();
+        let built_pages = built_pages.clone();
+        Rc::new(move || {
+            for item in MENU_ITEMS {
+                if !built_pages.borrow().contains(&item.id) {
+                    build_page(item.id);
+                }
+            }
+        })
+    };
+
+    let (right_panel, menu_list) =
+        build_right_panel(&stack, search_index.clone(), ensure_all_pages.clone());
 
     let sync_for_change: Rc<dyn Fn(&str)> = {
         let title_lbl = title_lbl.clone();
@@ -767,9 +822,20 @@ fn build_ui(app: &Application, initial_tab: Option<String>) {
         })
     };
 
+    let ensure_page: Rc<dyn Fn(&str)> = {
+        let build_page = build_page.clone();
+        Rc::new(move |id: &str| {
+            if let Some(item) = MENU_ITEMS.iter().find(|i| i.id == id) {
+                build_page(item.id);
+            }
+        })
+    };
+
     let sync_for_signal = sync_for_change.clone();
+    let ensure_for_signal = ensure_page.clone();
     stack.connect_notify_local(Some("visible-child-name"), move |stack, _| {
         if let Some(name) = stack.visible_child_name() {
+            ensure_for_signal(&name);
             sync_for_signal(&name);
         }
     });
@@ -787,9 +853,31 @@ fn build_ui(app: &Application, initial_tab: Option<String>) {
 
     let target = initial_tab.unwrap_or_else(|| "home".to_string());
     stack.set_visible_child_name(&target);
+    ensure_page(&target);
     sync_for_change(&target);
 
     window.present();
+
+    // Build the rest of the pages one by one after the window is shown, so
+    // startup stays fast and search covers every page soon after opening.
+    let next_to_build: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(
+        MENU_ITEMS
+            .iter()
+            .map(|i| i.id)
+            .filter(|id| !built_pages.borrow().contains(id))
+            .collect(),
+    ));
+    let build_for_bg = build_page.clone();
+    glib::timeout_add_local(Duration::from_millis(30), move || {
+        let next = next_to_build.borrow_mut().pop();
+        match next {
+            Some(id) => {
+                build_for_bg(id);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        }
+    });
 }
 
 struct UpdateOutcome {
