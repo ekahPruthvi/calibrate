@@ -28,6 +28,7 @@ mod network;
 mod bluetooth;
 mod storage;
 mod battery;
+mod keymap;
 
 struct MenuItem {
     id: &'static str,
@@ -44,7 +45,7 @@ const MENU_ITEMS: &[MenuItem] = &[
     MenuItem { id: "blue", title: "Bluetooth" },
     MenuItem { id: "Storage", title: "Storage" },
     MenuItem { id: "bat", title: "Battery" },
-    MenuItem { id: "shortcuts", title: "Shortcuts" },
+    MenuItem { id: "shortcuts", title: "Keymap" },
     MenuItem { id: "pills", title: "Pills" },
     MenuItem { id: "apps", title: "Applications" },
     MenuItem { id: "help", title: "Help" },
@@ -264,8 +265,8 @@ fn page_meta(id: &str, username: &str) -> (String, String) {
             "Power usage and battery health settings.".to_string(),
         ),
         "shortcuts" => (
-            "Shortcuts".to_string(),
-            "Customize keyboard shortcuts and hotkeys.".to_string(),
+            "Keymap".to_string(),
+            "Key assignments for keyboard, mouse and controller.".to_string(),
         ),
         "pills" => (
             "Pills".to_string(),
@@ -715,7 +716,7 @@ fn build_page_by_id(
         "blue" => bluetooth::build_bt_page().upcast(),
         "Storage" => storage::build_storage_page().upcast(),
         "bat" => battery::build_battery_page().upcast(),
-        "shortcuts" => build_placeholder_page("Shortcuts", "Keyboard shortcut settings are coming soon.").upcast(),
+        "shortcuts" => keymap::build_keymap_page().upcast(),
         "pills" => build_placeholder_page("Pills", "This section is not yet defined.").upcast(),
         "apps" => build_placeholder_page("Applications", "Application settings are coming soon.").upcast(),
         "help" => build_help_page().upcast(),
