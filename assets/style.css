@@ -184,6 +184,12 @@ frame > label {
     color: #d6d6dd;
 }
 
+.key-label {
+    padding: 5px;
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+}
+
 .row-caption {
     color: #ffffffbd;
     font-size: 11px;

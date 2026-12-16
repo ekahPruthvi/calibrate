@@ -1,7 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, DrawingArea, Frame, Image, Label, Orientation, ScrolledWindow,
-    Separator, Stack, StackSwitcher, StackTransitionType,
+    Align, Box as GtkBox, DrawingArea, Frame, Image, Label, Orientation, ScrolledWindow, Separator,
+    Stack, StackSwitcher, StackTransitionType,
 };
 use std::fs;
 
@@ -30,7 +30,7 @@ fn section_head(title: &str, subtitle: &str) -> GtkBox {
 
 fn caption(text: &str) -> Label {
     let l = Label::new(Some(text));
-    l.add_css_class("row-caption");
+    l.add_css_class("row-label");
     l.set_halign(Align::Start);
     l.set_xalign(0.0);
     l.set_wrap(true);
@@ -110,8 +110,7 @@ fn describe_action(action: &str) -> String {
 
 /// Read the key bindings from the niri key file.
 fn read_bindings() -> Result<Vec<(String, String)>, String> {
-    let text = fs::read_to_string(KEYS_FILE)
-        .map_err(|_| format!("Could not read {KEYS_FILE}"))?;
+    let text = fs::read_to_string(KEYS_FILE).map_err(|_| format!("Could not read {KEYS_FILE}"))?;
 
     let mut out = Vec::new();
     let mut in_binds = false;
@@ -173,7 +172,7 @@ fn build_keyboard_page() -> GtkBox {
                 row.set_margin_end(14);
 
                 let key_lbl = Label::new(Some(&combo));
-                key_lbl.add_css_class("row-label");
+                key_lbl.add_css_class("key-label");
                 key_lbl.set_halign(Align::Start);
                 key_lbl.set_xalign(0.0);
                 key_lbl.set_wrap(true);
@@ -278,7 +277,13 @@ fn draw_touchpad(
     let dot_y = y + h * 0.30;
     cr.set_source_rgba(tr, tg, tb, 0.75);
     for i in 0..fingers {
-        cr.arc(start_x + gap * i as f64, dot_y, r, 0.0, std::f64::consts::TAU);
+        cr.arc(
+            start_x + gap * i as f64,
+            dot_y,
+            r,
+            0.0,
+            std::f64::consts::TAU,
+        );
         let _ = cr.fill();
     }
 
@@ -309,6 +314,7 @@ fn build_touchpad_diagram() -> DrawingArea {
     area.set_content_height(210);
     area.set_hexpand(true);
     area.set_halign(Align::Fill);
+    area.set_valign(Align::Center);
 
     area.set_draw_func(move |area, cr, w, h| {
         let rgb = text_rgb(area);
@@ -322,8 +328,8 @@ fn build_touchpad_diagram() -> DrawingArea {
         );
         cr.set_font_size(10.0);
 
-        let pad_w = 105.0_f64.min((w - 60.0) / 2.0);
-        let pad_h = 120.0;
+        let pad_w = 150.0;
+        let pad_h = 100.0;
         let top = 8.0;
         let gap = 40.0;
         let left_x = w / 2.0 - pad_w - gap / 2.0;
@@ -340,10 +346,22 @@ fn build_touchpad_diagram() -> DrawingArea {
                 let _ = cr.show_text(text);
             }
         };
-        center_text("3 fingers: switch workspace", left_x + pad_w / 2.0, top + pad_h + 18.0);
-        center_text("4 fingers: workspace view", right_x + pad_w / 2.0, top + pad_h + 18.0);
+        center_text(
+            "3 fingers: switch workspace",
+            left_x + pad_w / 2.0,
+            top + pad_h + 18.0,
+        );
+        center_text(
+            "4 fingers: workspace view",
+            right_x + pad_w / 2.0,
+            top + pad_h + 18.0,
+        );
         center_text("scroll up / down", left_x + pad_w / 2.0, top + pad_h + 34.0);
-        center_text("scroll up / down", right_x + pad_w / 2.0, top + pad_h + 34.0);
+        center_text(
+            "scroll up / down",
+            right_x + pad_w / 2.0,
+            top + pad_h + 34.0,
+        );
 
         let _ = h;
     });
@@ -368,18 +386,8 @@ fn build_mouse_page() -> GtkBox {
         "Touchpad gestures for switching workspaces.",
     ));
     let (touch_card, touch_rows) = info_rows_card();
-    add_info_row(
-        &touch_rows,
-        "Three finger scroll up / down",
-        "Move between workspaces",
-        true,
-    );
-    add_info_row(
-        &touch_rows,
-        "Four finger scroll up / down",
-        "Open the workspace view",
-        false,
-    );
+
+    touch_rows.set_margin_top(10);
     touch_rows.set_margin_bottom(10);
     touch_rows.append(&build_touchpad_diagram());
     page.append(&touch_card);
@@ -416,7 +424,7 @@ pub fn build_keymap_page() -> ScrolledWindow {
     title.add_css_class("shortcut-title");
     title.set_halign(Align::Center);
 
-    let subtitle = Label::new(Some("Set key assignments for your devices"));
+    let subtitle = Label::new(Some("Cheatsheat for the global shortcuts"));
     subtitle.add_css_class("shortcut-desc");
     subtitle.set_halign(Align::Center);
 
