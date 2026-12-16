@@ -1,8 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DrawingArea, EventControllerKey, Frame, GestureClick,
-    GestureDrag, Image, Label, Orientation, Overlay, Revealer, RevealerTransitionType,
-    ScrolledWindow, gdk, gio, glib,
+    Align, Box as GtkBox, DrawingArea, DropDown, Frame, GestureDrag, Image, Label, Orientation,
+    Overlay, Revealer, RevealerTransitionType, ScrolledWindow, gdk, gio, glib,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -159,18 +158,18 @@ fn load_battery() -> Result<BatteryInfo, &'static str> {
     })
 }
 
-/// wording and colour for a health percentage
-fn health_word(p: f64) -> (&'static str, (f64, f64, f64)) {
+/// wording for a health percentage
+fn health_word(p: f64) -> &'static str {
     if p >= 90.0 {
-        ("Excellent", (0.30, 0.78, 0.47))
+        "Excellent"
     } else if p >= 80.0 {
-        ("Good", (0.30, 0.78, 0.47))
+        "Good"
     } else if p >= 60.0 {
-        ("Fair", (0.95, 0.70, 0.25))
+        "Fair"
     } else if p >= 40.0 {
-        ("Poor", (0.90, 0.30, 0.30))
+        "Poor"
     } else {
-        ("Very poor", (0.90, 0.30, 0.30))
+        "Very poor"
     }
 }
 
@@ -621,8 +620,7 @@ fn build_devices_scroller() -> Frame {
 
 /// the only charge limits that can be picked
 const THRESHOLDS: [f64; 3] = [60.0, 80.0, 100.0];
-/// height of the pill and the health badge
-const PILL_H: i32 = 76;
+const LIMIT_LABELS: [&str; 3] = ["60 %", "80 %", "100 %"];
 
 fn tlp_installed() -> bool {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -706,195 +704,6 @@ fn text_rgb(area: &DrawingArea) -> (f64, f64, f64, bool) {
     (r, g, b, 0.299 * r + 0.587 * g + 0.114 * b < 0.5)
 }
 
-fn center_text(cr: &gtk4::cairo::Context, text: &str, cx: f64, cy: f64) {
-    if let Ok(e) = cr.text_extents(text) {
-        cr.move_to(
-            cx - (e.width() / 2.0 + e.x_bearing()),
-            cy - (e.height() / 2.0 + e.y_bearing()),
-        );
-        let _ = cr.show_text(text);
-    }
-}
-
-/// Slides the highlight to wherever `selected` points, one frame at a time.
-fn start_slide(
-    area: &DrawingArea,
-    pos: &Rc<Cell<f64>>,
-    running: &Rc<Cell<bool>>,
-    selected: &Rc<Cell<f64>>,
-) {
-    if running.replace(true) {
-        return; // already animating, it re-reads `selected` every frame
-    }
-    let (area, pos, running, selected) =
-        (area.clone(), pos.clone(), running.clone(), selected.clone());
-    glib::timeout_add_local(Duration::from_millis(16), move || {
-        let target = stop_index(selected.get()) as f64;
-        let d = target - pos.get();
-        if d.abs() < 0.01 {
-            pos.set(target);
-            area.queue_draw();
-            running.set(false);
-            return glib::ControlFlow::Break;
-        }
-        pos.set(pos.get() + d * 0.25);
-        area.queue_draw();
-        glib::ControlFlow::Continue
-    });
-}
-
-/// Outline-only selector: 60 % / 80 % / 100 %. The selected segment has a thicker border.
-/// `pos` is the highlight's position in segments (0.0 ..= 2.0) so it can slide.
-fn build_limit_pill(pos: Rc<Cell<f64>>, enabled: bool) -> DrawingArea {
-    let area = DrawingArea::new();
-    area.set_content_width(380);
-    area.set_content_height(PILL_H);
-    area.set_hexpand(false);
-    area.set_halign(Align::Start);
-    area.set_focusable(enabled);
-    if enabled {
-        area.set_cursor_from_name(Some("pointer"));
-    }
-
-    area.set_draw_func(move |area, cr, w, h| {
-        let (tr, tg, tb, _) = text_rgb(area);
-        let (w, h) = (w as f64, h as f64);
-        let a = if enabled { 1.0 } else { 0.5 };
-        let seg_w = w / THRESHOLDS.len() as f64;
-        let radius = 10.0; // only the container is rounded
-        let hx = pos.get() * seg_w; // left edge of the selected segment
-
-        // container: border only, no fill
-        crate::home::rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
-        cr.set_source_rgba(tr, tg, tb, 0.28 * a);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-
-        // selected segment: same border, 1px thicker (2px vs 1px). Square corners of its own,
-        // it only follows the container's rounding where it touches it.
-        let _ = cr.save();
-        cr.rectangle(hx, 0.0, seg_w, h);
-        cr.clip();
-        crate::home::rounded_rect(cr, 1.0, 1.0, w - 2.0, h - 2.0, (radius - 0.5).max(0.0));
-        cr.set_source_rgba(tr, tg, tb, 0.9 * a);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-        let _ = cr.restore();
-
-        // its inner (straight) edges, kept inside the container's outline
-        let _ = cr.save();
-        crate::home::rounded_rect(cr, 0.0, 0.0, w, h, radius);
-        cr.clip();
-        cr.set_source_rgba(tr, tg, tb, 0.9 * a);
-        cr.set_line_width(1.0);
-        for x in [hx, hx + seg_w] {
-            if x > 1.0 && x < w - 1.0 {
-                cr.move_to(x, 0.0);
-                cr.line_to(x, h);
-                let _ = cr.stroke();
-            }
-        }
-        let _ = cr.restore();
-
-        // labels
-        cr.select_font_face(
-            "Sans",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(17.0);
-        for (i, stop) in THRESHOLDS.iter().enumerate() {
-            let active = (pos.get() - i as f64).abs() < 0.5;
-            cr.set_source_rgba(tr, tg, tb, (if active { 0.95 } else { 0.55 }) * a);
-            center_text(
-                cr,
-                &format!("{stop:.0}%"),
-                seg_w * (i as f64 + 0.5),
-                h / 2.0,
-            );
-        }
-    });
-
-    area
-}
-
-/// Round badge to the right of the pill: battery health as a ring + percentage.
-fn build_health_badge(health: Rc<Cell<Option<f64>>>) -> DrawingArea {
-    let area = DrawingArea::new();
-    area.set_content_width(PILL_H);
-    area.set_content_height(PILL_H);
-    area.set_hexpand(false);
-    area.set_halign(Align::Center);
-    area.set_valign(Align::Center);
-
-    area.set_draw_func(move |area, cr, w, h| {
-        let (tr, tg, tb, _) = text_rgb(area);
-        let (w, h) = (w as f64, h as f64);
-        let (cx, cy) = (w / 2.0, h / 2.0);
-        let r = w.min(h) / 2.0 - 1.0;
-        let tau = std::f64::consts::TAU;
-
-        // border only, no fill (matches the pill)
-        cr.new_sub_path();
-        cr.arc(cx, cy, r, 0.0, tau);
-        cr.set_source_rgba(tr, tg, tb, 0.28);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-
-        match health.get() {
-            Some(hp) => {
-                let (hr, hg, hb) = health_word(hp).1;
-                let rr = r - 7.0;
-
-                // ring: track, then the health share on top
-                cr.set_line_width(4.0);
-                cr.new_sub_path();
-                cr.arc(cx, cy, rr, 0.0, tau);
-                cr.set_source_rgba(tr, tg, tb, 0.12);
-                let _ = cr.stroke();
-
-                cr.set_line_cap(gtk4::cairo::LineCap::Round);
-                cr.new_sub_path();
-                let top = -std::f64::consts::FRAC_PI_2;
-                cr.arc(cx, cy, rr, top, top + tau * (hp / 100.0).clamp(0.01, 1.0));
-                cr.set_source_rgb(hr, hg, hb);
-                let _ = cr.stroke();
-                cr.set_line_cap(gtk4::cairo::LineCap::Butt);
-
-                cr.select_font_face(
-                    "Sans",
-                    gtk4::cairo::FontSlant::Normal,
-                    gtk4::cairo::FontWeight::Bold,
-                );
-                cr.set_font_size(15.0);
-                cr.set_source_rgba(tr, tg, tb, 0.95);
-                center_text(cr, &format!("{hp:.0}%"), cx, cy - 4.0);
-
-                cr.select_font_face(
-                    "Sans",
-                    gtk4::cairo::FontSlant::Normal,
-                    gtk4::cairo::FontWeight::Normal,
-                );
-                cr.set_font_size(9.0);
-                cr.set_source_rgba(tr, tg, tb, 0.6);
-                center_text(cr, "health", cx, cy + 11.0);
-            }
-            None => {
-                cr.select_font_face(
-                    "Sans",
-                    gtk4::cairo::FontSlant::Normal,
-                    gtk4::cairo::FontWeight::Bold,
-                );
-                cr.set_font_size(18.0);
-                cr.set_source_rgba(tr, tg, tb, 0.5);
-                center_text(cr, "–", cx, cy);
-            }
-        }
-    });
-
-    area
-}
-
 fn build_limit_card(toast: &Toast) -> Frame {
     let frame = Frame::new(None);
     let outer = GtkBox::new(Orientation::Vertical, 8);
@@ -915,124 +724,38 @@ fn build_limit_card(toast: &Toast) -> Frame {
 
     // starts on whatever limit TLP has set right now
     let initial = bat_dir.as_deref().and_then(current_limit).unwrap_or(100.0);
-    let selected = Rc::new(Cell::new(initial));
     let applied = Rc::new(Cell::new(initial));
-    let health: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
-    let pos = Rc::new(Cell::new(stop_index(initial) as f64));
-    let running = Rc::new(Cell::new(false));
 
     let hint_lbl = Label::new(Some(stop_hint(initial)));
-    hint_lbl.add_css_class("row-caption");
+    hint_lbl.add_css_class("row-label");
     hint_lbl.set_halign(Align::Start);
     hint_lbl.set_xalign(0.0);
-    hint_lbl.set_margin_start(20);
     hint_lbl.set_wrap(true);
 
-    let pill = build_limit_pill(pos.clone(), enabled);
-    let badge = build_health_badge(health.clone());
+    let label = Label::new(Some("Charge limit"));
+    label.add_css_class("row-label");
+    label.set_halign(Align::Start);
+    label.set_xalign(0.0);
 
-    let control = GtkBox::new(Orientation::Horizontal, 14);
-    control.set_halign(Align::Start);
-    control.set_margin_top(6);
-    control.append(&pill);
-    control.append(&badge);
+    let side = GtkBox::new(Orientation::Vertical, 4);
+    side.set_hexpand(true);
+    side.set_valign(Align::Center);
+    side.append(&label);
+    side.append(&hint_lbl);
 
-    let apply = Button::with_label("Apply");
-    apply.add_css_class("sub-btn");
-    apply.set_halign(Align::End);
-    apply.set_sensitive(false);
-    apply.set_cursor_from_name(Some("pointer"));
-
-    // one place that changes the limit and keeps the label, highlight and button in step
-    let set_value: Rc<dyn Fn(f64)> = {
-        let selected = selected.clone();
-        let applied = applied.clone();
-        let hint_lbl = hint_lbl.clone();
-        let apply = apply.clone();
-        let pill = pill.clone();
-        let pos = pos.clone();
-        let running = running.clone();
-        Rc::new(move |v: f64| {
-            selected.set(v);
-            hint_lbl.set_text(stop_hint(v));
-            apply.set_sensitive(enabled && (v - applied.get()).abs() > 0.5);
-            start_slide(&pill, &pos, &running, &selected);
-        })
-    };
-
+    let dd = DropDown::from_strings(&LIMIT_LABELS);
+    dd.set_valign(Align::Center);
+    dd.set_halign(Align::End);
+    dd.set_selected(stop_index(initial) as u32);
+    dd.set_sensitive(enabled);
     if enabled {
-        // click a segment to pick that limit
-        let click = GestureClick::new();
-        click.set_button(gdk::BUTTON_PRIMARY);
-        {
-            let pill = pill.clone();
-            let set_value = set_value.clone();
-            click.connect_pressed(move |_, _, x, _| {
-                pill.grab_focus();
-                let w = (pill.width() as f64).max(1.0);
-                let idx = ((x / w * THRESHOLDS.len() as f64).floor().max(0.0) as usize)
-                    .min(THRESHOLDS.len() - 1);
-                set_value(THRESHOLDS[idx]);
-            });
-        }
-        pill.add_controller(click);
-
-        // arrow keys step between the allowed limits
-        let keys = EventControllerKey::new();
-        {
-            let selected = selected.clone();
-            let set_value = set_value.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                let idx = stop_index(selected.get());
-                let next = match key {
-                    gdk::Key::Left | gdk::Key::Down => idx.saturating_sub(1),
-                    gdk::Key::Right | gdk::Key::Up => (idx + 1).min(THRESHOLDS.len() - 1),
-                    _ => return glib::Propagation::Proceed,
-                };
-                set_value(THRESHOLDS[next]);
-                glib::Propagation::Stop
-            });
-        }
-        pill.add_controller(keys);
+        dd.set_cursor_from_name(Some("pointer"));
     }
 
-    {
-        let selected = selected.clone();
-        let applied = applied.clone();
-        let toast = toast.clone();
-        apply.connect_clicked(move |btn| {
-            let target = nearest_stop(selected.get());
-            btn.set_sensitive(false);
-            toast.show("Waiting for authentication…");
-
-            let btn = btn.clone();
-            let applied = applied.clone();
-            let toast = toast.clone();
-            let name = bat_name.clone();
-
-            glib::spawn_future_local(async move {
-                let res = gio::spawn_blocking(move || set_charge_limit(&name, target as u32)).await;
-                match res {
-                    Ok(Ok(())) => {
-                        applied.set(target);
-                        toast.show(&format!("Charge limit set to {target:.0} %"));
-                    }
-                    Ok(Err(e)) => {
-                        eprintln!("[calibrate] tlp setcharge failed: {e}");
-                        toast.show(&format!("Couldn't set charge limit: {e}"));
-                        btn.set_sensitive(true);
-                    }
-                    Err(_) => {
-                        toast.show("Couldn't set charge limit");
-                        btn.set_sensitive(true);
-                    }
-                }
-            });
-        });
-    }
-
-    outer.append(&control);
-    outer.append(&hint_lbl);
+    let row = GtkBox::new(Orientation::Horizontal, 16);
+    row.append(&side);
+    row.append(&dd);
+    outer.append(&row);
 
     if !installed {
         let note = caption(
@@ -1046,48 +769,323 @@ fn build_limit_card(toast: &Toast) -> Frame {
         outer.append(&note);
     }
 
-    let row = GtkBox::new(Orientation::Horizontal, 0);
-    row.set_margin_top(10);
-    row.set_halign(Align::End);
-    row.append(&apply);
-    outer.append(&row);
+    frame.set_child(Some(&outer));
 
+    let updating = Rc::new(Cell::new(false));
+
+    // picking a limit in the menu applies it right away
+    {
+        let dd = dd.clone();
+        let applied = applied.clone();
+        let toast = toast.clone();
+        let name = bat_name.clone();
+        let hint_lbl = hint_lbl.clone();
+        let updating = updating.clone();
+        dd.connect_selected_notify(move |dd| {
+            if updating.get() {
+                return;
+            }
+            let idx = dd.selected() as usize;
+            let Some(&target) = THRESHOLDS.get(idx) else {
+                return;
+            };
+            if (target - applied.get()).abs() < 0.5 {
+                return;
+            }
+
+            hint_lbl.set_text(stop_hint(target));
+            dd.set_sensitive(false);
+            toast.show("Waiting for authentication…");
+
+            let dd = dd.clone();
+            let applied = applied.clone();
+            let toast = toast.clone();
+            let name = name.clone();
+            let hint_lbl = hint_lbl.clone();
+            let updating = updating.clone();
+
+            glib::spawn_future_local(async move {
+                let res = gio::spawn_blocking(move || set_charge_limit(&name, target as u32)).await;
+                match res {
+                    Ok(Ok(())) => {
+                        applied.set(target);
+                        toast.show(&format!("Charge limit set to {target:.0} %"));
+                        dd.set_sensitive(true);
+                    }
+                    Ok(Err(e)) => {
+                        eprintln!("[calibrate] tlp setcharge failed: {e}");
+                        toast.show(&format!("Couldn't set charge limit: {e}"));
+                        updating.set(true);
+                        dd.set_selected(stop_index(applied.get()) as u32);
+                        updating.set(false);
+                        hint_lbl.set_text(stop_hint(applied.get()));
+                        dd.set_sensitive(true);
+                    }
+                    Err(_) => {
+                        toast.show("Couldn't set charge limit");
+                        updating.set(true);
+                        dd.set_selected(stop_index(applied.get()) as u32);
+                        updating.set(false);
+                        hint_lbl.set_text(stop_hint(applied.get()));
+                        dd.set_sensitive(true);
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let dd = dd.clone();
+        let applied = applied.clone();
+        let hint_lbl = hint_lbl.clone();
+        let updating = updating.clone();
+        frame.connect_map(move |_| {
+            // keep the menu in step with what TLP has right now
+            if let Some(cur) = bat_dir.as_deref().and_then(current_limit) {
+                if (cur - applied.get()).abs() >= 0.5 {
+                    applied.set(cur);
+                    updating.set(true);
+                    dd.set_selected(stop_index(cur) as u32);
+                    updating.set(false);
+                    hint_lbl.set_text(stop_hint(cur));
+                }
+            }
+        });
+    }
+
+    frame
+}
+
+// ───────────────────────────── battery health graph ─────────────────────────────
+
+/// file that keeps graph points between runs (one row: uptime<TAB>percentage)
+const HISTORY_FILE: &str = "/tmp/calibrate-battery-history.tsv";
+
+/// read saved graph points from this boot only
+fn load_history() -> Vec<(f64, f64)> {
+    let now = uptime_secs();
+    fs::read_to_string(HISTORY_FILE)
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let mut parts = line.split('\t');
+                    let t = parts.next()?.trim().parse::<f64>().ok()?;
+                    let v = parts.next()?.trim().parse::<f64>().ok()?;
+                    (t <= now && (0.0..=100.0).contains(&v)).then_some((t, v))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// write graph points to the history file
+fn save_history(history: &[(f64, f64)]) {
+    let mut text = String::new();
+    for (t, v) in history {
+        text.push_str(&format!("{t:.3}\t{v:.2}\n"));
+    }
+    let _ = fs::write(HISTORY_FILE, text);
+}
+
+/// seconds since the laptop booted
+fn uptime_secs() -> f64 {
+    fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
+/// "2h 15m" style label for a time span in seconds
+fn fmt_uptime(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    let (h, m) = (s / 3600, (s % 3600) / 60);
+    if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// draws battery charge (%) against uptime (time since boot), fed by `history`
+fn build_charge_graph(history: Rc<RefCell<Vec<(f64, f64)>>>) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(420);
+    area.set_content_height(170);
+    area.set_hexpand(true);
+    area.set_halign(Align::Fill);
+
+    area.set_draw_func(move |area, cr, w, h| {
+        let (tr, tg, tb, _) = text_rgb(area);
+        let (w, h) = (w as f64, h as f64);
+        let left = 40.0;
+        let right = 14.0;
+        let top = 10.0;
+        let bottom = 20.0;
+        let pw = (w - left - right).max(1.0);
+        let ph = (h - top - bottom).max(1.0);
+
+        cr.select_font_face(
+            "Sans",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(9.0);
+
+        // y grid: battery percentage from 0 to 100
+        for val in [0.0_f64, 25.0, 50.0, 75.0, 100.0] {
+            let y = top + ph * (1.0 - val / 100.0);
+            cr.set_source_rgba(tr, tg, tb, 0.10);
+            cr.set_line_width(1.0);
+            cr.move_to(left, y);
+            cr.line_to(left + pw, y);
+            let _ = cr.stroke();
+
+            let text = format!("{val:.0}");
+            if let Ok(e) = cr.text_extents(&text) {
+                cr.set_source_rgba(tr, tg, tb, 0.5);
+                cr.move_to(left - 8.0 - e.width(), y + 3.0);
+                let _ = cr.show_text(&text);
+            }
+        }
+
+        let hist = history.borrow();
+        let Some(&(last_t, last_v)) = hist.last() else {
+            let msg = "No battery data yet";
+            if let Ok(e) = cr.text_extents(msg) {
+                cr.set_source_rgba(tr, tg, tb, 0.5);
+                cr.move_to(w / 2.0 - e.width() / 2.0, h / 2.0);
+                let _ = cr.show_text(msg);
+            }
+            return;
+        };
+
+        // x scale: 0 to now (uptime)
+        let span = last_t.max(1.0);
+        let x_at = |t: f64| left + pw * (t / span).clamp(0.0, 1.0);
+        let y_at = |v: f64| top + ph * (1.0 - v.clamp(0.0, 100.0) / 100.0);
+
+        // x labels: boot, middle, now
+        for (i, frac) in [0.0_f64, 0.5, 1.0].iter().enumerate() {
+            let text = fmt_uptime(span * frac);
+            if let Ok(e) = cr.text_extents(&text) {
+                cr.set_source_rgba(tr, tg, tb, 0.5);
+                let x = left + pw * frac;
+                let tx = match i {
+                    0 => x,
+                    2 => x - e.width(),
+                    _ => x - e.width() / 2.0,
+                };
+                cr.move_to(tx, h - 5.0);
+                let _ = cr.show_text(&text);
+            }
+        }
+
+        let (cr_, cg, cb) = (0.30, 0.78, 0.47);
+        let n = hist.len();
+
+        if n <= 1 {
+            // just one reading: draw it as a flat line
+            let y = y_at(last_v);
+            cr.set_source_rgba(cr_, cg, cb, 0.35);
+            cr.set_line_width(2.0);
+            cr.move_to(left, y);
+            cr.line_to(left + pw, y);
+            let _ = cr.stroke();
+        } else {
+            // filled area under the line
+            cr.move_to(x_at(hist[0].0), top + ph);
+            for (t, v) in hist.iter() {
+                cr.line_to(x_at(*t), y_at(*v));
+            }
+            cr.line_to(x_at(hist[n - 1].0), top + ph);
+            cr.close_path();
+            cr.set_source_rgba(cr_, cg, cb, 0.14);
+            let _ = cr.fill();
+
+            // the line itself
+            cr.set_line_width(2.0);
+            cr.set_line_join(gtk4::cairo::LineJoin::Round);
+            cr.set_line_cap(gtk4::cairo::LineCap::Round);
+            cr.set_source_rgb(cr_, cg, cb);
+            cr.move_to(x_at(hist[0].0), y_at(hist[0].1));
+            for (t, v) in hist.iter().skip(1) {
+                cr.line_to(x_at(*t), y_at(*v));
+            }
+            let _ = cr.stroke();
+        }
+
+        // last point dot
+        cr.arc(x_at(last_t), y_at(last_v), 4.0, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(cr_, cg, cb);
+        let _ = cr.fill();
+    });
+
+    area
+}
+
+fn build_health_card() -> Frame {
+    let frame = Frame::new(None);
+    let outer = GtkBox::new(Orientation::Vertical, 8);
+    outer.set_margin_top(20);
+    outer.set_margin_bottom(20);
+    outer.set_margin_start(20);
+    outer.set_margin_end(20);
+
+    // (uptime in seconds, battery percentage), restored from the /tmp file
+    let history: Rc<RefCell<Vec<(f64, f64)>>> = Rc::new(RefCell::new(load_history()));
+
+    let health_lbl = Label::new(Some("Battery health: –"));
+    health_lbl.add_css_class("row-label");
+    health_lbl.set_halign(Align::Start);
+    health_lbl.set_xalign(0.0);
+
+    let graph = build_charge_graph(history.clone());
+
+    outer.append(&health_lbl);
+    outer.append(&graph);
     frame.set_child(Some(&outer));
 
     let refresh: Rc<dyn Fn()> = {
-        let pill = pill.clone();
-        let badge = badge.clone();
-        let health = health.clone();
-        let selected = selected.clone();
-        let applied = applied.clone();
-        let set_value = set_value.clone();
+        let history = history.clone();
+        let health_lbl = health_lbl.clone();
+        let graph = graph.clone();
         Rc::new(move || {
-            // battery health
-            let hp = load_battery().ok().and_then(|b| b.health);
-            health.set(hp);
-            match hp {
+            let info = load_battery().ok();
+            match info.as_ref().and_then(|b| b.health) {
                 Some(p) => {
-                    badge.set_tooltip_text(Some(&format!("Battery health {p:.0}%")));
+                    health_lbl.set_text(&format!("Battery health: {p:.0} % ({})", health_word(p)))
                 }
-                None => {
-                    badge.set_tooltip_text(Some("Battery health isn't reported"));
-                }
+                None => health_lbl.set_text("Battery health isn't reported"),
             }
-
-            if (selected.get() - applied.get()).abs() < 0.5 {
-                if let Some(cur) = bat_dir.as_deref().and_then(current_limit) {
-                    applied.set(cur);
-                    set_value(cur);
+            if let Some(b) = info {
+                let mut h = history.borrow_mut();
+                h.push((uptime_secs(), b.charge));
+                if h.len() > 1200 {
+                    let extra = h.len() - 1200;
+                    h.drain(0..extra);
                 }
+                save_history(&h);
             }
-            pill.queue_draw();
-            badge.queue_draw();
+            graph.queue_draw();
         })
     };
 
     {
         let refresh = refresh.clone();
         frame.connect_map(move |_| refresh());
+    }
+
+    {
+        let weak = frame.downgrade();
+        glib::timeout_add_seconds_local(REFRESH_SECS, move || match weak.upgrade() {
+            Some(_) => {
+                refresh();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
     }
 
     frame
@@ -1185,6 +1183,12 @@ pub fn build_battery_page() -> Overlay {
             "Stop charging before 100 % to slow down battery ageing. Applied with TLP.",
         ));
         content.append(&build_limit_card(&toast));
+
+        content.append(&section_head(
+            "Battery Health",
+            "Battery charge through time since the laptop started, plus health and cycle count.",
+        ));
+        content.append(&build_health_card());
     }
 
     let overlay = Overlay::new();
