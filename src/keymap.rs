@@ -3,13 +3,15 @@ use gtk4::{
     Align, Box as GtkBox, DrawingArea, Frame, Image, Label, Orientation, ScrolledWindow, Separator,
     Stack, StackSwitcher, StackTransitionType,
 };
+
+use crate::controller_diagram::build_controller_page;
 use std::fs;
 
 use crate::home::{page_scroller, rounded_rect};
 
 const KEYS_FILE: &str = "/var/lib/cynager/niri/keys.kdl";
 
-fn section_head(title: &str, subtitle: &str) -> GtkBox {
+pub(crate) fn section_head(title: &str, subtitle: &str) -> GtkBox {
     let head = GtkBox::new(Orientation::Vertical, 2);
     head.set_hexpand(true);
     head.set_margin_top(20);
@@ -38,7 +40,7 @@ fn caption(text: &str) -> Label {
 }
 
 /// A card with a title and a short message.
-fn placeholder_card(title: &str, message: &str) -> Frame {
+pub(crate) fn placeholder_card(title: &str, message: &str) -> Frame {
     let frame = Frame::new(None);
     let inner = GtkBox::new(Orientation::Vertical, 6);
     inner.set_margin_top(20);
@@ -73,8 +75,8 @@ fn prop_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
-/// Make a key combo easy to read: `Mod+Ctrl+T` -> `Super + Ctrl + T`.
-fn format_combo(combo: &str) -> String {
+/// Make each part of a key combo readable: `Mod+Ctrl+T` -> `["Super", "Ctrl", "T"]`.
+pub(crate) fn combo_keys(combo: &str) -> Vec<String> {
     combo
         .split('+')
         .map(|part| match part.to_ascii_lowercase().as_str() {
@@ -82,10 +84,43 @@ fn format_combo(combo: &str) -> String {
             "ctrl" => "Ctrl".to_string(),
             "shift" => "Shift".to_string(),
             "alt" => "Alt".to_string(),
+            "page_down" => "Page Down".to_string(),
+            "page_up" => "Page Up".to_string(),
+            "bracketleft" => "[".to_string(),
+            "bracketright" => "]".to_string(),
+            "comma" => ",".to_string(),
+            "period" => ".".to_string(),
+            "minus" => "-".to_string(),
+            "equal" => "=".to_string(),
+            "return" => "Enter".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "wheelscrolldown" => "Scroll Down".to_string(),
+            "wheelscrollup" => "Scroll Up".to_string(),
+            "wheelscrollleft" => "Scroll Left".to_string(),
+            "wheelscrollright" => "Scroll Right".to_string(),
+            "xf86audioraisevolume" => "Volume Up".to_string(),
+            "xf86audiolowervolume" => "Volume Down".to_string(),
+            "xf86audiomute" => "Mute".to_string(),
+            "xf86audiomicmute" => "Mic Mute".to_string(),
+            "xf86audioplay" => "Play/Pause".to_string(),
+            "xf86audioprev" => "Previous Track".to_string(),
+            "xf86audionext" => "Next Track".to_string(),
+            "xf86audiostream" => "Stop".to_string(),
+            "xf86monbrightnessup" => "Brightness Up".to_string(),
+            "xf86monbrightnessdown" => "Brightness Down".to_string(),
+            "print" => "Print".to_string(),
             _ => part.to_string(),
         })
-        .collect::<Vec<_>>()
-        .join(" + ")
+        .collect()
+}
+
+/// One row of the keyboard list: the key combo parts and the action title.
+type Binding = (Vec<String>, String);
+
+/// A named group of bindings.
+struct KeySection {
+    title: String,
+    bindings: Vec<Binding>,
 }
 
 /// Turn a niri action into a short readable line.
@@ -108,16 +143,19 @@ fn describe_action(action: &str) -> String {
     }
 }
 
-/// Read the key bindings from the niri key file.
-fn read_bindings() -> Result<Vec<(String, String)>, String> {
+/// Read the key bindings from the niri key file, grouped by the comment
+/// section headers in that file (`// ====` / `// Title` / `// ====`).
+fn read_sections() -> Result<Vec<KeySection>, String> {
     let text = fs::read_to_string(KEYS_FILE).map_err(|_| format!("Could not read {KEYS_FILE}"))?;
 
-    let mut out = Vec::new();
+    let mut sections: Vec<KeySection> = Vec::new();
     let mut in_binds = false;
+    let mut after_rule = false;
+    let mut next_title: Option<String> = None;
 
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with("//") {
+        if line.is_empty() {
             continue;
         }
         if !in_binds {
@@ -128,6 +166,18 @@ fn read_bindings() -> Result<Vec<(String, String)>, String> {
         }
         if line == "}" {
             break;
+        }
+        if line.starts_with("//") {
+            let content = line.trim_start_matches('/').trim();
+            if !content.is_empty() && content.chars().all(|c| c == '=') {
+                if !after_rule {
+                    after_rule = true;
+                }
+            } else if after_rule {
+                next_title = Some(content.to_string());
+                after_rule = false;
+            }
+            continue;
         }
         let Some(open) = line.find('{') else {
             continue;
@@ -144,55 +194,91 @@ fn read_bindings() -> Result<Vec<(String, String)>, String> {
         let title = prop_value(head, "hotkey-overlay-title")
             .map(str::to_string)
             .unwrap_or_else(|| describe_action(action));
-        out.push((format_combo(combo), title));
+        let binding = (combo_keys(combo), title);
+
+        if let Some(t) = next_title.take() {
+            sections.push(KeySection {
+                title: t,
+                bindings: vec![binding],
+            });
+        } else if let Some(last) = sections.last_mut() {
+            last.bindings.push(binding);
+        } else {
+            sections.push(KeySection {
+                title: "Other".to_string(),
+                bindings: vec![binding],
+            });
+        }
     }
 
-    Ok(out)
+    Ok(sections)
+}
+
+/// One styled keycap per part of the combo.
+pub(crate) fn keycap_row(keys: &[String]) -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+    row.add_css_class("key-combo");
+    row.set_halign(Align::Start);
+    row.set_valign(Align::Center);
+    row.set_size_request(230, -1);
+
+    for key in keys {
+        let cap = Label::new(Some(key));
+        cap.add_css_class("keycap");
+        cap.set_valign(Align::Center);
+        row.append(&cap);
+    }
+    row
 }
 
 fn build_keyboard_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
 
-    match read_bindings() {
-        Ok(bindings) if !bindings.is_empty() => {
+    match read_sections() {
+        Ok(sections) if !sections.is_empty() => {
             page.append(&section_head(
                 "Keyboard",
                 "Key bindings from your niri key file.",
             ));
 
-            let frame = Frame::new(None);
-            let list = GtkBox::new(Orientation::Vertical, 0);
+            for section in sections {
+                let head = Label::new(Some(&section.title));
+                head.add_css_class("frame-title");
+                head.set_halign(Align::Start);
+                head.set_xalign(0.0);
+                head.set_margin_top(10);
+                head.set_margin_start(20);
+                page.append(&head);
 
-            let total = bindings.len();
-            for (i, (combo, desc)) in bindings.into_iter().enumerate() {
-                let row = GtkBox::new(Orientation::Horizontal, 16);
-                row.set_margin_top(10);
-                row.set_margin_bottom(10);
-                row.set_margin_start(14);
-                row.set_margin_end(14);
+                let frame = Frame::new(None);
+                let list = GtkBox::new(Orientation::Vertical, 0);
 
-                let key_lbl = Label::new(Some(&combo));
-                key_lbl.add_css_class("key-label");
-                key_lbl.set_halign(Align::Start);
-                key_lbl.set_xalign(0.0);
-                key_lbl.set_wrap(true);
-                key_lbl.set_width_chars(22);
-                key_lbl.set_max_width_chars(26);
+                let total = section.bindings.len();
+                for (i, (keys, desc)) in section.bindings.into_iter().enumerate() {
+                    let row = GtkBox::new(Orientation::Horizontal, 16);
+                    row.set_margin_top(10);
+                    row.set_margin_bottom(10);
+                    row.set_margin_start(14);
+                    row.set_margin_end(14);
 
-                let desc_lbl = caption(&desc);
-                desc_lbl.set_hexpand(true);
+                    let key_row = keycap_row(&keys);
 
-                row.append(&key_lbl);
-                row.append(&desc_lbl);
-                list.append(&row);
+                    let desc_lbl = caption(&desc);
+                    desc_lbl.set_hexpand(true);
+                    desc_lbl.set_valign(Align::Center);
 
-                if i != total - 1 {
-                    list.append(&Separator::new(Orientation::Horizontal));
+                    row.append(&key_row);
+                    row.append(&desc_lbl);
+                    list.append(&row);
+
+                    if i != total - 1 {
+                        list.append(&Separator::new(Orientation::Horizontal));
+                    }
                 }
-            }
 
-            frame.set_child(Some(&list));
-            page.append(&frame);
+                frame.set_child(Some(&list));
+                page.append(&frame);
+            }
         }
         Ok(_) => {
             page.append(&section_head("Keyboard", ""));
@@ -217,25 +303,20 @@ fn info_rows_card() -> (Frame, GtkBox) {
     (frame, list)
 }
 
-fn add_info_row(list: &GtkBox, gesture: &str, action: &str, sep: bool) {
+fn add_info_row(list: &GtkBox, keys: &[&str], action: &str, sep: bool) {
     let row = GtkBox::new(Orientation::Horizontal, 16);
     row.set_margin_top(10);
     row.set_margin_bottom(10);
     row.set_margin_start(14);
     row.set_margin_end(14);
 
-    let g = Label::new(Some(gesture));
-    g.add_css_class("row-label");
-    g.set_halign(Align::Start);
-    g.set_xalign(0.0);
-    g.set_wrap(true);
-    g.set_width_chars(22);
-    g.set_max_width_chars(26);
+    let key_row = keycap_row(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
 
     let a = caption(action);
     a.set_hexpand(true);
+    a.set_valign(Align::Center);
 
-    row.append(&g);
+    row.append(&key_row);
     row.append(&a);
     list.append(&row);
 
@@ -377,8 +458,13 @@ fn build_mouse_page() -> GtkBox {
         "Mouse gestures that work with Super held.",
     ));
     let (mouse_card, mouse_rows) = info_rows_card();
-    add_info_row(&mouse_rows, "Super + drag", "Move windows", true);
-    add_info_row(&mouse_rows, "Super + scroll", "Switch workspaces", false);
+    add_info_row(&mouse_rows, &["Super", "Drag"], "Move windows", true);
+    add_info_row(
+        &mouse_rows,
+        &["Super", "Scroll"],
+        "Switch workspaces",
+        false,
+    );
     page.append(&mouse_card);
 
     page.append(&section_head(
@@ -392,16 +478,6 @@ fn build_mouse_page() -> GtkBox {
     touch_rows.append(&build_touchpad_diagram());
     page.append(&touch_card);
 
-    page
-}
-
-fn build_controller_page() -> GtkBox {
-    let page = GtkBox::new(Orientation::Vertical, 16);
-    page.append(&section_head("Controller", ""));
-    page.append(&placeholder_card(
-        "Controller",
-        "Controller button assignments will be listed here.",
-    ));
     page
 }
 

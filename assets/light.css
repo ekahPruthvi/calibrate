@@ -87,6 +87,13 @@ frame > label {
     color: #2b2b30;
 }
 
+.keycap {
+    border: 1px solid #0000001f;
+    background-color: #fbfbfa;
+    color: #55555f;
+    box-shadow: 0 2px 0 #00000014, 0 3px 6px #00000014;
+}
+
 .row-caption {
     color: #000000a6;
 }

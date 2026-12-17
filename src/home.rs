@@ -1,7 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, DrawingArea, Grid, Label, Orientation, ScrolledWindow, gdk_pixbuf::Pixbuf,
-    glib,
+    Align, Box as GtkBox, DrawingArea, Grid, Label, Orientation, ScrolledWindow,
+    gdk_pixbuf::Pixbuf, glib,
 };
 use std::fs;
 use std::io::Read;

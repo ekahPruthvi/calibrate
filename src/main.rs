@@ -29,6 +29,7 @@ mod bluetooth;
 mod storage;
 mod battery;
 mod keymap;
+mod controller_diagram;
 
 struct MenuItem {
     id: &'static str,

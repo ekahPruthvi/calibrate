@@ -190,6 +190,18 @@ frame > label {
     border-radius: 10px;
 }
 
+.keycap {
+    font-size: 12px;
+    font-weight: 500;
+    min-width: 12px;
+    padding: 5px 9px;
+    border-radius: 8px;
+    border: 1px solid #ffffff26;
+    background-color: #ffffff1a;
+    color: #e6e6ec;
+    box-shadow: 0 2px 3px #00000040;
+}
+
 .row-caption {
     color: #ffffffbd;
     font-size: 11px;
