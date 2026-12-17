@@ -123,23 +123,144 @@ struct KeySection {
     bindings: Vec<Binding>,
 }
 
+/// Split a KDL argument list into its quoted string parts.
+fn quoted_parts(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut part = String::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    if let Some(escaped) = chars.next() {
+                        part.push(escaped);
+                    }
+                }
+                '"' => break,
+                _ => part.push(ch),
+            }
+        }
+        out.push(part);
+    }
+    out
+}
+
+/// Give known shell/command invocations a readable description.
+fn describe_shell_command(cmd: &str) -> Option<String> {
+    let lower = cmd.to_ascii_lowercase();
+
+    if lower.contains("pkill -usr1 capsule") {
+        return Some("Show desktop".to_string());
+    }
+    if lower.contains("pkill -usr2 altdock") {
+        return Some("Switch between open applications".to_string());
+    }
+    if lower.contains("pkill -winch altdock") {
+        return Some("Cycle through all open applications".to_string());
+    }
+    if lower.contains("pkill -winch capsule") {
+        return Some("Lock screen".to_string());
+    }
+    if lower.contains("altdot.search") || lower.contains("pkill -usr2 altdot") {
+        return Some("Open clipboard history".to_string());
+    }
+    if lower.contains("terminatee") {
+        return Some("Open power menu".to_string());
+    }
+    if lower.contains("wpctl set-volume") {
+        return Some(if lower.contains('+') {
+            "Volume up".to_string()
+        } else {
+            "Volume down".to_string()
+        });
+    }
+    if lower.contains("wpctl set-mute @default_audio_source@") {
+        return Some("Mute microphone".to_string());
+    }
+    if lower.contains("wpctl set-mute @default_audio_sink@") {
+        return Some("Mute volume".to_string());
+    }
+    if lower.contains("playerctl play-pause") {
+        return Some("Play/pause media".to_string());
+    }
+    if lower.contains("playerctl stop") {
+        return Some("Stop media".to_string());
+    }
+    if lower.contains("playerctl previous") {
+        return Some("Previous track".to_string());
+    }
+    if lower.contains("playerctl next") {
+        return Some("Next track".to_string());
+    }
+    if lower.contains("brightnessctl") {
+        if lower.contains("+10%") {
+            return Some("Brightness up".to_string());
+        }
+        if lower.contains("-10%") || lower.contains("10%-") {
+            return Some("Brightness down".to_string());
+        }
+    }
+    None
+}
+
+/// Niri actions that do nothing unless the focused workspace is in the
+/// tiled layout (focus mode).
+fn is_tiled_only(action: &str) -> bool {
+    matches!(
+        action,
+        "focus-window-in-column"
+            | "move-column-to-first"
+            | "move-column-to-last"
+            | "move-column-to-index"
+            | "consume-or-expel-window-left"
+            | "consume-or-expel-window-right"
+            | "consume-window-into-column"
+            | "expel-window-from-column"
+            | "swap-window-left"
+            | "swap-window-right"
+            | "toggle-column-tabbed-display"
+            | "set-column-display"
+            | "center-visible-columns"
+            | "maximize-column"
+            | "expand-column-to-available-width"
+            | "reset-window-height"
+    )
+}
+
 /// Turn a niri action into a short readable line.
 fn describe_action(action: &str) -> String {
     let a = action.trim().trim_end_matches(';').trim();
-    if a.starts_with("spawn-sh ") {
-        return "Run a shell command".to_string();
+    if let Some(rest) = a.strip_prefix("spawn-sh ") {
+        let shell = quoted_parts(rest).join(" ");
+        return describe_shell_command(&shell).unwrap_or_else(|| "Run a shell command".to_string());
     }
     if let Some(rest) = a.strip_prefix("spawn ") {
-        if let Some(cmd) = rest.split('"').nth(1) {
+        let args = quoted_parts(rest);
+        let full = args.join(" ");
+        if let Some(desc) = describe_shell_command(&full) {
+            return desc;
+        }
+        let cmd = args.first().map(String::as_str).unwrap_or("");
+        if !cmd.is_empty() {
             return format!("Open {cmd}");
         }
         return "Open a program".to_string();
     }
+
+    let action_name = a.split_whitespace().next().unwrap_or(a);
     let words = a.replace('-', " ");
     let mut chars = words.chars();
-    match chars.next() {
+    let desc = match chars.next() {
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
         None => words,
+    };
+    if is_tiled_only(action_name) {
+        format!("{desc} (focus)")
+    } else {
+        desc
     }
 }
 
@@ -238,7 +359,7 @@ fn build_keyboard_page() -> GtkBox {
         Ok(sections) if !sections.is_empty() => {
             page.append(&section_head(
                 "Keyboard",
-                "Key bindings from your niri key file.",
+                "Key bindings built in cynageos - Application windows are also refferd to as columns.",
             ));
 
             for section in sections {

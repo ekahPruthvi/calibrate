@@ -1186,7 +1186,7 @@ pub fn build_battery_page() -> Overlay {
 
         content.append(&section_head(
             "Battery Health",
-            "Battery charge through time since the laptop started, plus health and cycle count.",
+            "Battery charge graph since the laptop was turned on.",
         ));
         content.append(&build_health_card());
     }

@@ -744,6 +744,8 @@ fn build_ui(app: &Application, initial_tab: Option<String>) {
     let stack = Stack::new();
     stack.set_transition_type(gtk4::StackTransitionType::SlideUpDown);
     stack.set_transition_duration(300);
+    // Keep the default homogeneous sizing: the Shell page defines the common
+    // size shared by every page, just as it did before.
 
     // Every tab gets an empty container now. The real page is put into its
     // container the first time it is shown or when it is built in the
@@ -853,33 +855,18 @@ fn build_ui(app: &Application, initial_tab: Option<String>) {
 
     window.set_child(Some(&main_box));
 
+    // Build the Shell page before showing the window so its size is the common
+    // size for every page from the very first frame.
+    ensure_page("shellset");
+
     let target = initial_tab.unwrap_or_else(|| "home".to_string());
     stack.set_visible_child_name(&target);
     ensure_page(&target);
     sync_for_change(&target);
 
     window.present();
-
-    // Build the rest of the pages one by one after the window is shown, so
-    // startup stays fast and search covers every page soon after opening.
-    let next_to_build: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(
-        MENU_ITEMS
-            .iter()
-            .map(|i| i.id)
-            .filter(|id| !built_pages.borrow().contains(id))
-            .collect(),
-    ));
-    let build_for_bg = build_page.clone();
-    glib::timeout_add_local(Duration::from_millis(30), move || {
-        let next = next_to_build.borrow_mut().pop();
-        match next {
-            Some(id) => {
-                build_for_bg(id);
-                glib::ControlFlow::Continue
-            }
-            None => glib::ControlFlow::Break,
-        }
-    });
+    // Remaining pages are built lazily when they are opened (or when a search
+    // needs them), so startup stays responsive.
 }
 
 struct UpdateOutcome {
