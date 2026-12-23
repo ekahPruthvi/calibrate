@@ -1,10 +1,10 @@
+use cyri_ipc::{Request, Response, Transform, socket::Socket};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, CssProvider, DrawingArea, DropDown, Fixed, Frame, GestureDrag, Grid,
-    Label, Orientation, Overlay, Revealer, RevealerTransitionType, ScrolledWindow, StringList,
-    Switch, gdk, glib, pango,
+    Align, Box as GtkBox, Button, CssProvider, DrawingArea, DropDown, Fixed, Frame, GestureDrag,
+    Grid, Label, Orientation, Overlay, Revealer, RevealerTransitionType, ScrolledWindow,
+    StringList, Switch, gdk, glib, pango,
 };
-use niri_ipc::{socket::Socket, Request, Response, Transform};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
@@ -15,7 +15,7 @@ use crate::home::page_scroller;
 
 // Same file the cursor settings write to. If your output blocks live in a separate
 // included file (e.g. display.kdl), point this at that file instead.
-const CFGPATH: &str = "/var/lib/cynager/niri/display.kdl";
+const CFGPATH: &str = "/var/lib/cynager/cyri/display.kdl";
 
 const CANVAS_W: i32 = 1400;
 const CANVAS_H: i32 = 480;
@@ -53,7 +53,11 @@ impl Toast {
         revealer.set_can_target(false);
         revealer.set_child(Some(&bubble));
 
-        Self { revealer, label, generation: Rc::new(RefCell::new(0)) }
+        Self {
+            revealer,
+            label,
+            generation: Rc::new(RefCell::new(0)),
+        }
     }
 
     fn show(&self, text: &str) {
@@ -80,7 +84,7 @@ impl Toast {
 struct ModeOpt {
     w: u32,
     h: u32,
-    mhz: u32, // refresh rate in millihertz, as reported by niri
+    mhz: u32, // refresh rate in millihertz, as reported by cyri
 }
 
 #[derive(Clone)]
@@ -145,13 +149,15 @@ fn refresh_idxs(modes: &[ModeOpt], res: (u32, u32)) -> Vec<usize> {
 
 fn pick_mode(modes: &[ModeOpt], w: u32, h: u32, hz: Option<f64>) -> Option<usize> {
     let want = hz.map(|h| (h * 1000.0) as i64);
-    refresh_idxs(modes, (w, h)).into_iter().min_by_key(|&i| match want {
-        Some(t) => (modes[i].mhz as i64 - t).abs(),
-        None => -(modes[i].mhz as i64), // no preference: highest refresh
-    })
+    refresh_idxs(modes, (w, h))
+        .into_iter()
+        .min_by_key(|&i| match want {
+            Some(t) => (modes[i].mhz as i64 - t).abs(),
+            None => -(modes[i].mhz as i64), // no preference: highest refresh
+        })
 }
 
-// ───────────────────────────── niri config (read) ─────────────────────────────
+// ───────────────────────────── cyri config (read) ─────────────────────────────
 
 /// Finds the `output "name" { ... }` block, returns (first line, last line).
 fn find_block(lines: &[&str], name: &str) -> Option<(usize, usize)> {
@@ -187,12 +193,16 @@ struct CfgOut {
 }
 
 /// Reads saved values for an output. Only used for outputs that are currently off,
-/// because niri doesn't report their mode/scale/position over IPC.
+/// because cyri doesn't report their mode/scale/position over IPC.
 fn read_cfg(name: &str) -> CfgOut {
     let mut out = CfgOut::default();
-    let Ok(src) = fs::read_to_string(CFGPATH) else { return out };
+    let Ok(src) = fs::read_to_string(CFGPATH) else {
+        return out;
+    };
     let lines: Vec<&str> = src.lines().collect();
-    let Some((s, e)) = find_block(&lines, name) else { return out };
+    let Some((s, e)) = find_block(&lines, name) else {
+        return out;
+    };
 
     for l in &lines[s..=e] {
         let t = l.trim();
@@ -229,7 +239,7 @@ fn read_cfg(name: &str) -> CfgOut {
     out
 }
 
-// ───────────────────────────── niri config (write) ─────────────────────────────
+// ───────────────────────────── cyri config (write) ─────────────────────────────
 
 fn render_block(st: &MonState) -> String {
     let m = st.cur();
@@ -237,7 +247,12 @@ fn render_block(st: &MonState) -> String {
     if !st.enabled {
         s.push_str("    off\n");
     }
-    s.push_str(&format!("    mode \"{}x{}@{:.3}\"\n", m.w, m.h, m.mhz as f64 / 1000.0));
+    s.push_str(&format!(
+        "    mode \"{}x{}@{:.3}\"\n",
+        m.w,
+        m.h,
+        m.mhz as f64 / 1000.0
+    ));
     s.push_str(&format!("    scale {}\n", fmt_trim(st.scale, 2)));
     s.push_str(&format!("    transform \"{}\"\n", TRANSFORM_KDL[st.rot]));
     s.push_str(&format!("    position x={} y={}\n}}", st.x, st.y));
@@ -276,7 +291,7 @@ fn write_outputs(states: &[MonState]) -> std::io::Result<()> {
     fs::write(CFGPATH, src)
 }
 
-// ───────────────────────────── niri ipc (read) ─────────────────────────────
+// ───────────────────────────── cyri ipc (read) ─────────────────────────────
 
 fn rot_from(t: Transform) -> usize {
     match t {
@@ -291,7 +306,7 @@ fn load_monitors() -> Vec<MonState> {
     let outputs = match Socket::connect().and_then(|mut s| s.send(Request::Outputs)) {
         Ok(Ok(Response::Outputs(o))) => o,
         other => {
-            eprintln!("[calibrate] cannot read outputs from niri: {other:?}");
+            eprintln!("[calibrate] cannot read outputs from cyri: {other:?}");
             return vec![];
         }
     };
@@ -305,7 +320,11 @@ fn load_monitors() -> Vec<MonState> {
         let modes: Vec<ModeOpt> = o
             .modes
             .iter()
-            .map(|m| ModeOpt { w: m.width as u32, h: m.height as u32, mhz: m.refresh_rate })
+            .map(|m| ModeOpt {
+                w: m.width as u32,
+                h: m.height as u32,
+                mhz: m.refresh_rate,
+            })
             .collect();
 
         let label = [o.make.trim(), o.model.trim()]
@@ -330,13 +349,29 @@ fn load_monitors() -> Vec<MonState> {
                     .mode
                     .and_then(|(w, h, hz)| pick_mode(&modes, w, h, hz))
                     .unwrap_or(preferred);
-                (mode, false, cfg.scale.unwrap_or(1.0), cfg.rot.unwrap_or(0), cfg.pos)
+                (
+                    mode,
+                    false,
+                    cfg.scale.unwrap_or(1.0),
+                    cfg.rot.unwrap_or(0),
+                    cfg.pos,
+                )
             }
         };
 
         let (x, y) = pos.unwrap_or((0, 0));
         found.push((
-            MonState { name, label, modes, mode, enabled, scale, rot, x, y },
+            MonState {
+                name,
+                label,
+                modes,
+                mode,
+                enabled,
+                scale,
+                rot,
+                x,
+                y,
+            },
             pos.is_some(),
         ));
     }
@@ -640,8 +675,10 @@ impl Page {
     fn fill_refresh(&self, st: &MonState) {
         let cur = st.cur();
         let idxs = refresh_idxs(&st.modes, (cur.w, cur.h));
-        let strs: Vec<String> =
-            idxs.iter().map(|&i| format!("{} Hz", fmt_hz(st.modes[i].mhz))).collect();
+        let strs: Vec<String> = idxs
+            .iter()
+            .map(|&i| format!("{} Hz", fmt_hz(st.modes[i].mhz)))
+            .collect();
         let sel = idxs.iter().position(|&i| i == st.mode).unwrap_or(0);
         set_strings(&self.ctl.refresh, &strs, sel);
     }
@@ -677,9 +714,14 @@ impl Page {
             opts.push(st.scale);
             opts.sort_by(|a, b| a.partial_cmp(b).unwrap());
         }
-        let sel = opts.iter().position(|s| (s - st.scale).abs() < 0.005).unwrap_or(0);
-        let strs: Vec<String> =
-            opts.iter().map(|s| format!("{}%", (s * 100.0).round() as i32)).collect();
+        let sel = opts
+            .iter()
+            .position(|s| (s - st.scale).abs() < 0.005)
+            .unwrap_or(0);
+        let strs: Vec<String> = opts
+            .iter()
+            .map(|s| format!("{}%", (s * 100.0).round() as i32))
+            .collect();
         set_strings(&c.scale, &strs, sel);
         self.ui.borrow_mut().scale_opts = opts;
 
@@ -769,7 +811,9 @@ impl Page {
             let idx = {
                 let mut ui = p.ui.borrow_mut();
                 let i = ui.sel;
-                let Some(v) = ui.scale_opts.get(sel).copied() else { return };
+                let Some(v) = ui.scale_opts.get(sel).copied() else {
+                    return;
+                };
                 ui.mons[i].st.scale = v;
                 i
             };
@@ -825,12 +869,17 @@ impl Page {
             let p = self.clone();
             let grab = grab.clone();
             drag.connect_drag_update(move |_, dx, dy| {
-                let Some((i, x0, y0)) = grab.get() else { return };
+                let Some((i, x0, y0)) = grab.get() else {
+                    return;
+                };
                 {
                     let mut ui = p.ui.borrow_mut();
                     let (w, h) = ui.mons[i].st.logical();
-                    let others =
-                        if ui.mons[i].st.enabled { others_of(&ui, i) } else { Vec::new() };
+                    let others = if ui.mons[i].st.enabled {
+                        others_of(&ui, i)
+                    } else {
+                        Vec::new()
+                    };
 
                     let min_x = -ui.ox / PX;
                     let max_x = ((CANVAS_W as f64 - ui.ox) / PX - w).max(min_x);
@@ -852,8 +901,7 @@ impl Page {
 
 // ───────────────────────────── page ─────────────────────────────
 
-pub fn build_display_page(
-) -> Overlay {
+pub fn build_display_page() -> Overlay {
     load_css();
 
     let content = GtkBox::new(Orientation::Vertical, 16);
@@ -884,12 +932,13 @@ pub fn build_display_page(
 
     let toast = Toast::new();
 
-
     let montitle = Label::new(Some("Monitors"));
     montitle.add_css_class("frame-title");
     montitle.set_halign(Align::Start);
 
-    let monsub = Label::new(Some("Drag to arrange your displays, click one to change its settings."));
+    let monsub = Label::new(Some(
+        "Drag to arrange your displays, click one to change its settings.",
+    ));
     monsub.add_css_class("frame-subtitle");
     monsub.set_halign(Align::Start);
 
@@ -912,7 +961,7 @@ pub fn build_display_page(
     let states = load_monitors();
 
     if states.is_empty() {
-        let empty = Label::new(Some("No displays found. Is niri running?"));
+        let empty = Label::new(Some("No displays found. Is cyri running?"));
         empty.add_css_class("frame-subtitle");
         empty.set_halign(Align::Start);
         empty.set_margin_start(20);
@@ -1027,10 +1076,26 @@ pub fn build_display_page(
         grid.set_hexpand(true);
 
         for (i, (name, desc, dd)) in [
-            ("Resolution", "How many pixels the screen shows. Higher is sharper, but things look smaller.", &res),
-            ("Refresh rate", "How many times per second the screen updates. Higher feels smoother.", &refresh),
-            ("Scale", "Makes text and windows bigger or smaller without changing the resolution.", &scale),
-            ("Rotation", "Turns the picture for a monitor that is mounted sideways or upside down.", &rot),
+            (
+                "Resolution",
+                "How many pixels the screen shows. Higher is sharper, but things look smaller.",
+                &res,
+            ),
+            (
+                "Refresh rate",
+                "How many times per second the screen updates. Higher feels smoother.",
+                &refresh,
+            ),
+            (
+                "Scale",
+                "Makes text and windows bigger or smaller without changing the resolution.",
+                &scale,
+            ),
+            (
+                "Rotation",
+                "Turns the picture for a monitor that is mounted sideways or upside down.",
+                &rot,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1061,9 +1126,23 @@ pub fn build_display_page(
         monbox.append(&apply);
 
         let page = Page {
-            ui: Rc::new(RefCell::new(Ui { mons, sel: 0, ox, oy, scale_opts: Vec::new() })),
+            ui: Rc::new(RefCell::new(Ui {
+                mons,
+                sel: 0,
+                ox,
+                oy,
+                scale_opts: Vec::new(),
+            })),
             fixed,
-            ctl: Controls { title: settitle, enabled, res, refresh, scale, rot, rows },
+            ctl: Controls {
+                title: settitle,
+                enabled,
+                res,
+                refresh,
+                scale,
+                rot,
+                rows,
+            },
             busy: Rc::new(Cell::new(false)),
             toast: toast.clone(),
         };
@@ -1078,7 +1157,7 @@ pub fn build_display_page(
                 match write_outputs(&states) {
                     Ok(()) => page.toast.show("Display settings saved"),
                     Err(e) => {
-                        eprintln!("[calibrate] failed to write niri config: {e}");
+                        eprintln!("[calibrate] failed to write cyri config: {e}");
                         page.toast.show("Couldn't save display settings");
                     }
                 }

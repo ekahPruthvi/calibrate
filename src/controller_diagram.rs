@@ -100,7 +100,7 @@ fn describe_command(cmd: &str) -> String {
     if let Some(k) = c.strip_prefix("key:") {
         return combo_keys(k).join(" + ");
     }
-    if let Some(a) = c.strip_prefix("niri msg action ") {
+    if let Some(a) = c.strip_prefix("cyri msg action ") {
         let words = a.replace('-', " ");
         let mut chars = words.chars();
         return match chars.next() {

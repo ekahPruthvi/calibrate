@@ -135,7 +135,7 @@ dependencies = [
  "infoprober",
  "libc",
  "networkmanager",
- "niri-ipc",
+ "cyri-ipc",
  "self_update",
  "xcursor",
 ]
@@ -1334,7 +1334,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "niri-ipc"
+name = "cyri-ipc"
 version = "26.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a4adbddf4037ce047854d36a60b5bf80a7990b8db2f0a0b9ede7534b0bae09a"

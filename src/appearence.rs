@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::{path::PathBuf, rc::Rc};
 
+use cyri_ipc::{Request, Response, socket::Socket};
 use infoprober::{Entry, Value, parse};
-use niri_ipc::{Request, Response, socket::Socket};
 use xcursor::{CursorTheme, parser::parse_xcursor};
 
 use gtk4::gdk_pixbuf::InterpType;
@@ -18,14 +18,14 @@ use std::cell::RefCell;
 use crate::home::{page_scroller, rounded_rect};
 
 const CFGPATH: &str = "/var/lib/cynager/info.probe";
-const NIRI_CFGPATH: &str = "/var/lib/cynager/niri/config.kdl";
+const CYRI_CFGPATH: &str = "/var/lib/cynager/niri/config.kdl";
 
 pub fn get_monitors() -> Vec<(String, String)> {
-    let mut socket = Socket::connect().expect("[calibrate] cannot connect to niri socket");
+    let mut socket = Socket::connect().expect("[calibrate] cannot connect to cyri socket");
 
     let reply = socket
         .send(Request::Outputs)
-        .expect("[calibrate] request to niri error");
+        .expect("[calibrate] request to cyri error");
 
     let mut out: Vec<(String, String)> = vec![];
     match reply {
@@ -40,7 +40,7 @@ pub fn get_monitors() -> Vec<(String, String)> {
         }
 
         Err(err) => {
-            eprintln!("[calibrate] Niri IPC error: {err:?}");
+            eprintln!("[calibrate] Cyri IPC error: {err:?}");
         }
     }
 
@@ -408,8 +408,8 @@ fn set_cursor_size(size: u32) {
     }
 }
 
-fn save_niri_cursor_config(theme: &str, size: u32) {
-    let src = fs::read_to_string(NIRI_CFGPATH).unwrap_or_default();
+fn save_cyri_cursor_config(theme: &str, size: u32) {
+    let src = fs::read_to_string(CYRI_CFGPATH).unwrap_or_default();
 
     let new_block = format!(
         "cursor {{\n    hide-when-typing\n    xcursor-theme \"{theme}\"\n    xcursor-size {size}\n}}"
@@ -422,7 +422,7 @@ fn save_niri_cursor_config(theme: &str, size: u32) {
                 format!("{}{}{}", &src[..start], new_block, &src[end..])
             }
             None => {
-                eprintln!("[calibrate] malformed `cursor` block in niri config, appending instead");
+                eprintln!("[calibrate] malformed `cursor` block in cyri config, appending instead");
                 format!("{src}\n\n{new_block}\n")
             }
         }
@@ -431,16 +431,16 @@ fn save_niri_cursor_config(theme: &str, size: u32) {
         format!("{src}{sep}{new_block}\n")
     };
 
-    if let Some(parent) = std::path::Path::new(NIRI_CFGPATH).parent() {
+    if let Some(parent) = std::path::Path::new(CYRI_CFGPATH).parent() {
         if let Err(e) = fs::create_dir_all(parent) {
-            eprintln!("[calibrate] failed to create niri config dir: {e}");
+            eprintln!("[calibrate] failed to create cyri config dir: {e}");
             return;
         }
     }
 
-    match fs::write(NIRI_CFGPATH, updated) {
+    match fs::write(CYRI_CFGPATH, updated) {
         Ok(()) => println!("[calibrate] saved cursor config -> theme={theme} size={size}"),
-        Err(e) => eprintln!("[calibrate] failed to write niri config: {e}"),
+        Err(e) => eprintln!("[calibrate] failed to write cyri config: {e}"),
     }
 }
 
@@ -1142,7 +1142,7 @@ pub fn build_appearance_page(window: &ApplicationWindow) -> ScrolledWindow {
 
             set_cursor_theme(theme);
             set_cursor_size(*size);
-            save_niri_cursor_config(theme, *size);
+            save_cyri_cursor_config(theme, *size);
         }
     });
 

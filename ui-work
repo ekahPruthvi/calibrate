@@ -13,7 +13,7 @@ each page shud have a icon on top and small info abt tht page
     cursor section:
         cursor display | theme selection drop down
         cursor display | size
-    (for theme, cursor run gsettings and re write in /var/lib/cynager/niri/startup.kdl)
+    (for theme, cursor run gsettings and re write in /var/lib/cynager/cyri/startup.kdl)
 
 -Shell settings
     Shell main output:
@@ -29,7 +29,7 @@ each page shud have a icon on top and small info abt tht page
         startup sound
 
 -Display
-    displays tab with on or off toggle (in niri config use off)
+    displays tab with on or off toggle (in cyri config use off)
     set scale, resolution, and refresh rate
     and rotation setting and move them in canvas
 

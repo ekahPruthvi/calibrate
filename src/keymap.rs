@@ -9,7 +9,7 @@ use std::fs;
 
 use crate::home::{page_scroller, rounded_rect};
 
-const KEYS_FILE: &str = "/var/lib/cynager/niri/keys.kdl";
+const KEYS_FILE: &str = "/var/lib/cynager/cyri/keys.kdl";
 
 pub(crate) fn section_head(title: &str, subtitle: &str) -> GtkBox {
     let head = GtkBox::new(Orientation::Vertical, 2);
@@ -206,7 +206,7 @@ fn describe_shell_command(cmd: &str) -> Option<String> {
     None
 }
 
-/// Niri actions that do nothing unless the focused workspace is in the
+/// Cyri actions that do nothing unless the focused workspace is in the
 /// tiled layout (focus mode).
 fn is_tiled_only(action: &str) -> bool {
     matches!(
@@ -230,7 +230,7 @@ fn is_tiled_only(action: &str) -> bool {
     )
 }
 
-/// Turn a niri action into a short readable line.
+/// Turn a cyri action into a short readable line.
 fn describe_action(action: &str) -> String {
     let a = action.trim().trim_end_matches(';').trim();
     if let Some(rest) = a.strip_prefix("spawn-sh ") {
@@ -264,7 +264,7 @@ fn describe_action(action: &str) -> String {
     }
 }
 
-/// Read the key bindings from the niri key file, grouped by the comment
+/// Read the key bindings from the cyri key file, grouped by the comment
 /// section headers in that file (`// ====` / `// Title` / `// ====`).
 fn read_sections() -> Result<Vec<KeySection>, String> {
     let text = fs::read_to_string(KEYS_FILE).map_err(|_| format!("Could not read {KEYS_FILE}"))?;
